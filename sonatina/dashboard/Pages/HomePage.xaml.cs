@@ -265,15 +265,15 @@ public sealed partial class HomePage : Page, IStatusView
             ConflictBar.Message = L.T("Per questo Sonatina non riesce a raggiungerle. Scollegale da Windows (o rimuovile da lì, se le usi solo con Sonatina) e si collegheranno qui da sole.",
                                       "That is why Sonatina cannot reach them. Disconnect them in Windows (or remove them there, if you only use them with Sonatina) and they will connect here by themselves.");
         }
-        string? cable = J.S(s, "host", "output", "cable_name");
         if (!J.B(s, "host", "options", "cable_rename_hint"))
             _cableDismissed = false;       // the host has it off now: the flag is no longer needed
-        CableBar.IsOpen = J.B(s, "host", "output", "cable_hint") && cable is not null && !_cableDismissed;
+        var todo = TidyDialog.Labels(s);
+        CableBar.IsOpen = J.B(s, "host", "options", "cable_rename_hint") && todo.Count > 0 && !_cableDismissed;
         if (CableBar.IsOpen)
         {
-            CableBar.Title = L.T($"Il cavo audio si chiama «{cable}»", $"The audio cable is called “{cable}”");
-            CableBar.Message = L.T("Windows l’ha installato con un nome che si confonde con gli altoparlanti veri. Sonatina può chiamarlo «Sonatina Audio» (chiede il permesso di amministratore una volta).",
-                                   "Windows installed it with a name easy to mistake for the real speakers. Sonatina can call it “Sonatina Audio” (it asks for administrator permission once).");
+            CableBar.Title = L.T("Le uscite audio sono da riordinare", "The audio devices need tidying");
+            CableBar.Message = L.T($"{todo.Count} modifiche ai cavi VB-Audio: un solo «Sonatina Audio» per l’audio, «Sonatina Microfono» per il microfono, il resto nascosto. Monitor e altoparlanti restano come sono.",
+                                   $"{todo.Count} changes to the VB-Audio cables: one “Sonatina Audio” for sound, “Sonatina Microfono” for the microphone, the rest hidden. Monitor and speakers stay as they are.");
         }
     }
 
@@ -291,7 +291,7 @@ public sealed partial class HomePage : Page, IStatusView
         }
     }
 
-    private async void RenameCable_Click(object sender, RoutedEventArgs e) => await Ui.Run("rename_cable");
+    private async void RenameCable_Click(object sender, RoutedEventArgs e) => await TidyDialog.ShowAsync(XamlRoot, App.Shell?.Last);
 
     private async void CableBar_Close(InfoBar sender, object args)
     {

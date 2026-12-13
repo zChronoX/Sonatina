@@ -27,10 +27,10 @@
                 </InfoBar.ActionButton>
             </InfoBar>
 
-            <!-- N4 (1.3.0): the cable still has the name Windows gave it -->
+            <!-- N4 (1.3.0) / 1.3.1: the audio devices need tidying (names, extra VB-CABLEs) -->
             <InfoBar x:Name="CableBar" IsClosable="True" Severity="Informational" CloseButtonClick="CableBar_Close">
                 <InfoBar.ActionButton>
-                    <Button Click="RenameCable_Click" Content="{l:Tr It='Rinomina', En='Rename'}" />
+                    <Button Click="RenameCable_Click" Content="{l:Tr It='Riordina…', En='Tidy…'}" />
                 </InfoBar.ActionButton>
             </InfoBar>
 

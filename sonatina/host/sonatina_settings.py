@@ -58,6 +58,8 @@ class Settings:
     codec_switch_live: bool = True  # codec change on the running link (no reconnection)
     bt_conflict_check: bool = True  # tell when the headphones are connected to Windows' Bluetooth
     cable_rename_hint: bool = True  # suggest renaming the cable "Sonatina Audio"
+    codec_fallback: bool = True   # 1.3.1: lighter adaptive codec when aptX keeps breaking up
+    capture_loopback: bool = True  # 1.3.1: loopback of the cable, no microphone icon
     setup_done: bool = False      # the setup guide (M6) was finished or skipped
     low_latency_mode: str = ""    # off | on | apps ("" = from low_latency, 1.2 settings)
     low_latency_apps: list = field(default_factory=list)   # exe names, mode "apps"
@@ -72,7 +74,8 @@ SAVED_FIELDS = ("transport", "address", "codec", "ldac_quality", "sbc_max_bitpoo
                 "last_output", "last_output_name", "wifi_avoid", "wifi_channel",
                 "hfp_battery", "mic_denoise", "mic_agc", "mic_gate",
                 "codec_switch_live", "bt_conflict_check", "cable_rename_hint",
-                "low_latency_mode", "low_latency_apps", "setup_done")
+                "low_latency_mode", "low_latency_apps", "setup_done", "capture_loopback",
+                "codec_fallback")
 
 
 def load_settings(path: str) -> Settings:

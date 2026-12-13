@@ -111,8 +111,9 @@ class FakeLdac:
 def adapter_check():
     """Adaptive quality: down when audio waits for the radio for 0.5 s (or is lost), the
     lowest step only with lost audio or a long queue, up again after a clean stretch, never
-    above the chosen quality; failed steps up make the next wait longer (up to 5 min), and
-    are forgotten after 10 quiet minutes (N3, 1.3.0)."""
+    above the chosen quality; failed steps up make the next wait longer (up to 20 min), and
+    are forgotten after 10 quiet minutes (N3 1.3.0; 1.3.1: a down within 3 min of an up
+    counts as a failed try)."""
     enc = FakeLdac(0)                                   # chosen: 990
     a = sh.QualityAdapter(enc, 0.0)
     t = 0.0
@@ -141,15 +142,21 @@ def adapter_check():
     assert enc.level == 1                               # 330 -> 660
     run(3.0, 0.0, dropped=True)                         # bad again soon: that try failed
     assert enc.level == 2 and a.failed_ups == 1
-    run(20, 0.0)
-    assert enc.level == 2                               # now it waits 30 s
+    run(50, 0.0)
+    assert enc.level == 2                               # now it waits 60 s
     run(15, 0.0)
     assert enc.level == 1
     run(70, 0.0)
     assert enc.level == 0                               # back to the ceiling...
+    run(100, 0.0)
+    run(0.75, 0.1)                                      # trouble 100 s after the step up:
+    assert enc.level == 1 and a.failed_ups == 2         # 1.3.1: also a failed try
+    run(185, 0.0)
+    assert enc.level == 0                               # waited 180 s
     run(300, 0.0)
     assert enc.level == 0                               # ...and never above it
-    # repeated failed tries: waits grow to 5 minutes, then are forgiven slowly
+    run(300, 0.0)
+    # repeated failed tries: waits grow to 20 minutes, then are forgiven slowly
     for _ in range(5):
         run(0.25, 0.0, dropped=True)                    # down
         while enc.level != 0 and enc.level > a.ceiling:
@@ -157,16 +164,23 @@ def adapter_check():
             if enc.level < 2 and a.last_up == t:
                 run(1.0, 0.0, dropped=True)             # fails at once
                 break
-    assert a.failed_ups == 4, a.failed_ups
-    assert a.UP_AFTER_S[a.failed_ups] == 300.0
+    assert a.failed_ups >= 3, a.failed_ups              # long waits also forgive a little
+    a.failed_ups = 4                                    # the longest wait:
+    assert a.UP_AFTER_S[a.failed_ups] == 1200.0
+    run(0.25, 0.0, dropped=True)
+    if enc.level == 0:
+        run(2.5, 0.0, dropped=True)
     a.trouble_free_since = t
     lvl = enc.level
-    run(299, 0.0)
-    assert enc.level == lvl                             # waits the full 5 minutes
+    run(1199, 0.0)
+    assert enc.level == lvl                             # waits the full 20 minutes
     run(2, 0.0)
     assert enc.level == lvl - 1
-    run(600, 0.0)
-    assert a.failed_ups == 3                            # 10 quiet minutes: one try forgiven
+    while enc.level > a.ceiling:                        # back up to the chosen quality
+        run(10, 0.0)
+    assert a.failed_ups == 4                            # waiting at 660 forgives nothing
+    run(601, 0.0)
+    assert a.failed_ups == 3                            # 10 quiet minutes at 990: one forgiven
     b = sh.QualityAdapter(FakeLdac(1), 0.0)             # chosen 660: never 990
     for k in range(2000):
         b.update(k * 0.25, 0.0, False)

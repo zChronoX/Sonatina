@@ -490,17 +490,21 @@ class QualityAdapter:
     1.3.0 (N3), after LDAC went up and down all day under 2.4 GHz interference that cost
     only 88 ms of audio in an hour: a short queue spike is not enough (it must last 0.5 s,
     or audio must actually be lost); the lowest step needs lost audio or a long queue;
-    failed steps up make the next try wait up to 5 minutes, and that is forgotten slowly
-    (one failed try every 10 minutes without trouble)."""
+    failed steps up make the next try wait up to 20 minutes (1.3.1), and that is forgotten
+    slowly (one failed try every 10 minutes without trouble)."""
 
     DOWN_QUEUED_S = 0.080       # audio waiting for the radio that means it is behind...
     HIGH_FOR_S = 0.5            # ...for this long (or audio lost)
     DEEP_QUEUED_S = 0.150       # below the first step: only lost audio or this much waiting
     CLEAN_QUEUED_S = 0.030      # below this the link counts as clean
     DOWN_EVERY_S = 2.0          # at most one step down per 2 s (libldac moves over frames)
-    UP_AFTER_S = (10.0, 30.0, 60.0, 120.0, 300.0)   # clean time before a step up, per failed try
-    FAILED_UP_S = 20.0          # a step down this soon after a step up: that try failed
-    FORGIVE_S = 600.0           # this long without a step down: one failed try forgotten
+    # 1.3.1: the log of 24/11-13/12 had LDAC going 990 -> 660 -> 990 every few minutes
+    # (356 times in 40 h): half the downs came within 62 s of the step up before, which
+    # the 20 s rule did not count as a failed try. Now 3 minutes count, and the waits
+    # grow faster: about half the changes, with the same protection from dropouts.
+    UP_AFTER_S = (10.0, 60.0, 180.0, 600.0, 1200.0)  # clean time before a step up, per failed try
+    FAILED_UP_S = 180.0         # a step down this soon after a step up: that try failed
+    FORGIVE_S = 600.0           # this long at the chosen quality without trouble: one try forgotten
 
     def __init__(self, encoder, now: float) -> None:
         self.encoder = encoder
@@ -516,7 +520,7 @@ class QualityAdapter:
 
     def update(self, now: float, queued_s: float, dropped: bool) -> None:
         enc = self.encoder
-        if self.failed_ups and now - self.trouble_free_since >= self.FORGIVE_S:
+        if self.failed_ups and enc.level <= self.ceiling and now - self.trouble_free_since >= self.FORGIVE_S:
             self.failed_ups -= 1
             self.trouble_free_since = now
         if queued_s >= self.DOWN_QUEUED_S:
@@ -544,6 +548,7 @@ class QualityAdapter:
             self._step(enc.level - 1, f"clean for {wait:.0f} s")
             self.last_up = now
             self.clean_since = now
+            self.trouble_free_since = now     # forgiving counts only at the chosen quality
 
     def set_ceiling(self, level: int, now: float) -> None:
         """The user picked another quality while streaming: go there at once."""

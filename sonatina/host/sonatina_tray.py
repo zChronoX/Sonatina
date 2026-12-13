@@ -20,6 +20,7 @@ import sonatina_diag
 import sonatina_host as sh
 import sonatina_ipc
 import sonatina_output
+import sonatina_tidy
 import sonatina_winbt
 
 log = logging.getLogger("sonatina")
@@ -39,7 +40,8 @@ CODEC_CHOICES = [  # (label, codec, ldac quality)
 RETRY_S = 5.0
 OPTION_NAMES = ("absolute_volume", "low_latency", "media_keys", "hfp_msbc", "ldac_adaptive",
                 "auto_output", "pause_on_disconnect", "wifi_avoid", "hfp_battery", "mic_agc", "mic_gate",
-                "codec_switch_live", "bt_conflict_check", "cable_rename_hint", "setup_done")
+                "codec_switch_live", "bt_conflict_check", "cable_rename_hint", "setup_done",
+                "capture_loopback", "codec_fallback")
 NO_HOST_LEAVE_S = 10.0   # adapter gone this long: Windows back to the real output
 STARTUP_LINK = "Sonatina.lnk"
 
@@ -280,9 +282,11 @@ class TrayApp:
             if args.get("reveal"):
                 sonatina_diag.reveal(path)
             return path
-        if name == "rename_cable":          # N4: UAC prompt, then Sonatina.exe --rename-cable
-            return await asyncio.get_running_loop().run_in_executor(
-                None, sonatina_output.rename_cable_elevated)
+        if name in ("tidy_audio", "rename_cable"):   # 1.3.1: UAC, then Sonatina.exe --tidy-audio
+            if host is None:
+                return await asyncio.get_running_loop().run_in_executor(
+                    None, sonatina_tidy.run_elevated, False)
+            return await self._on_host_loop(host.tidy_audio())
         if name == "open_bluetooth_settings":
             sonatina_winbt.open_bluetooth_settings()
             return True
@@ -736,12 +740,16 @@ def main() -> None:
         firmware = os.path.join(os.path.dirname(sys.executable), "firmware")
         if os.path.isdir(firmware):
             os.environ.setdefault("BUMBLE_RTK_FIRMWARE_DIR", firmware)
-    if "--rename-cable" in sys.argv:         # installer (admin) or the dashboard (UAC)
+    if "--tidy-audio" in sys.argv or "--rename-cable" in sys.argv:   # installer (admin) or UAC
         try:
-            log.info("cable: %s -> %s", sonatina_output.rename_cable(), sonatina_output.CABLE_NAME)
+            plan = sonatina_tidy.current_plan(loopback="--loopback" in sys.argv)
+            log.info("tidy: %d thing(s) to do", len(plan.actions))
+            done = sonatina_tidy.apply(plan)
         except Exception as error:
-            log.error("cannot rename the cable: %r", error)
+            log.error("cannot tidy the audio devices: %r", error)
             sys.exit(1)
+        if any(err for _a, err in done):
+            sys.exit(2)
         return
     if "--set-default-output" in sys.argv:   # used once by the installer
         try:

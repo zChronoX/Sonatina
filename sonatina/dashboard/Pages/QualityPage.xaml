@@ -82,6 +82,19 @@
                         </StackPanel>
                         <ToggleSwitch x:Name="LiveSwitch" Grid.Column="1" Tag="codec_switch_live" Toggled="Option_Toggled" />
                     </Grid>
+                    <!-- 1.3.1: aptX breaking up -> a codec that adapts -->
+                    <Grid ColumnSpacing="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock Text="{l:Tr It='Codec più leggero se l’audio si interrompe', En='Lighter codec when audio breaks up'}" />
+                            <TextBlock Style="{StaticResource Hint}" Text="{l:Tr It='aptX non può scendere di qualità: se perde molto audio per 20 s, Sonatina passa ad AAC o SBC (che si adattano) fino alla prossima connessione.', En='aptX cannot lower its quality: if it loses a lot of audio for 20 s, Sonatina moves to AAC or SBC (which adapt) until the next connection.'}" />
+                            <TextBlock x:Name="FallbackNow" Style="{StaticResource Hint}" Foreground="{ThemeResource SystemFillColorCautionBrush}" />
+                        </StackPanel>
+                        <ToggleSwitch x:Name="FallbackSwitch" Grid.Column="1" Tag="codec_fallback" Toggled="Option_Toggled" />
+                    </Grid>
                 </StackPanel>
             </Border>
 

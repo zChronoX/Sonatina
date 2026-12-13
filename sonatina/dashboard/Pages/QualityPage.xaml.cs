@@ -172,6 +172,12 @@ public sealed partial class QualityPage : Page, IStatusView
             AdaptiveNow.Visibility = AdaptiveNow.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
             LiveSwitch.IsOn = J.B(s, "host", "options", "codec_switch_live");
             LiveSwitch.IsEnabled = Status.Host(s) is not null;
+            FallbackSwitch.IsOn = J.B(s, "host", "options", "codec_fallback");
+            FallbackSwitch.IsEnabled = Status.Host(s) is not null;
+            string? fallback = J.S(s, "host", "fallback", "codec");
+            FallbackNow.Text = fallback is null ? "" : L.T($"Adesso {Ui.CodecLabel(fallback)}: l’audio si interrompeva",
+                                                          $"Now {Ui.CodecLabel(fallback)}: audio was breaking up");
+            FallbackNow.Visibility = fallback is null ? Visibility.Collapsed : Visibility.Visible;
 
             UpdateLatency(s);
             UpdateEq(s, headset);

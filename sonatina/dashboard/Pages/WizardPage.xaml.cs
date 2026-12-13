@@ -175,14 +175,17 @@ public sealed partial class WizardPage : Page, IStatusView
                         L.T("Sonatina riceve l’audio di Windows da questo cavo virtuale gratuito. Installalo e riavvia il PC.",
                             "Sonatina gets the sound of Windows from this free virtual cable. Install it and restart the PC."),
                         L.T("Scarica VB-CABLE", "Download VB-CABLE"), () => Open("https://vb-audio.com/Cable/")));
-                else if (J.B(host, "output", "cable_renamed"))
-                    checks.Add(new Check(true, L.T("Nome: «Sonatina Audio»", "Name: “Sonatina Audio”"),
-                        L.T("Così non si confonde con gli altoparlanti veri.", "So it is not mistaken for the real speakers.")));
                 else
-                    checks.Add(new Check(false, L.T($"Nome attuale: «{cable}»", $"Current name: “{cable}”"),
-                        L.T("Si confonde con gli altoparlanti veri. Windows chiederà il permesso di amministratore.",
-                            "Easy to mistake for the real speakers. Windows will ask for administrator permission."),
-                        L.T("Rinomina in «Sonatina Audio»", "Rename to “Sonatina Audio”"), () => _ = Ui.Run("rename_cable")));
+                {
+                    var todo = TidyDialog.Labels(s);
+                    checks.Add(todo.Count == 0
+                        ? new Check(true, L.T("Uscite audio in ordine", "Audio devices tidy"),
+                            L.T("Un solo «Sonatina Audio» per l’audio e «Sonatina Microfono» per il microfono.",
+                                "One “Sonatina Audio” for sound and “Sonatina Microfono” for the microphone."))
+                        : new Check(false, L.T($"Uscite audio da riordinare ({todo.Count})", $"Audio devices to tidy ({todo.Count})"),
+                            string.Join(" · ", todo.Take(3)) + (todo.Count > 3 ? " …" : ""),
+                            L.T("Riordina…", "Tidy…"), () => _ = TidyDialog.ShowAsync(App.Shell!.Content.XamlRoot, App.Shell?.Last)));
+                }
                 bool auto = J.B(host, "output", "auto");
                 string? target = J.S(host, "output", "target");
                 checks.Add(auto

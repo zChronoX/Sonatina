@@ -34,6 +34,17 @@ public sealed partial class AboutPage : Page, IStatusView
             ConflictOption.IsOn = J.B(s, "host", "options", "bt_conflict_check");
             CableOption.IsOn = J.B(s, "host", "options", "cable_rename_hint");
             ConflictOption.IsEnabled = CableOption.IsEnabled = host;
+            LoopbackOption.IsOn = J.B(s, "host", "options", "capture_loopback");
+            LoopbackOption.IsEnabled = host;
+            string? kind = J.S(s, "host", "capture", "kind");
+            CaptureState.Text = kind switch
+            {
+                "loopback" => L.T("Adesso: senza microfono ✓", "Now: no microphone ✓"),
+                "cable" when LoopbackOption.IsOn => L.T("Adesso: metodo di prima (questo PC non lo permette: vedi il log)",
+                                                        "Now: previous method (not possible on this PC: see the log)"),
+                "cable" => L.T("Adesso: metodo di prima", "Now: previous method"),
+                _ => "",
+            };
         }
         finally
         {

@@ -73,14 +73,28 @@
                         <ToggleSwitch x:Name="ConflictOption" Grid.Column="1" Tag="bt_conflict_check" Toggled="Option_Toggled" />
                     </Grid>
                     <Rectangle Style="{StaticResource Divider}" />
+                    <!-- 1.3.1: loopback capture, no microphone icon -->
                     <Grid ColumnSpacing="12" MinHeight="48">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
                         <StackPanel VerticalAlignment="Center">
-                            <TextBlock Text="{l:Tr It='Nome del cavo audio', En='Audio cable name'}" />
-                            <TextBlock x:Name="CableHint" Style="{StaticResource Hint}" Text="{l:Tr It='Propone di chiamarlo «Sonatina Audio» se Windows gli dà un altro nome', En='Offers to call it “Sonatina Audio” when Windows gives it another name'}" />
+                            <TextBlock Text="{l:Tr It='Niente icona del microfono', En='No microphone icon'}" />
+                            <TextBlock Style="{StaticResource Hint}" Text="{l:Tr It='Sonatina prende l’audio di Windows senza registrare dal cavo, così Windows non mostra il microfono in uso. Spento: il metodo di prima.', En='Sonatina takes the sound of Windows without recording from the cable, so Windows does not show the microphone in use. Off: the previous method.'}" />
+                            <TextBlock x:Name="CaptureState" Style="{StaticResource Hint}" />
+                        </StackPanel>
+                        <ToggleSwitch x:Name="LoopbackOption" Grid.Column="1" Tag="capture_loopback" Toggled="Option_Toggled" />
+                    </Grid>
+                    <Rectangle Style="{StaticResource Divider}" />
+                    <Grid ColumnSpacing="12" MinHeight="48">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock Text="{l:Tr It='Riordino delle uscite audio', En='Tidy audio devices'}" />
+                            <TextBlock x:Name="CableHint" Style="{StaticResource Hint}" Text="{l:Tr It='Avvisa nella Home quando ci sono VB-CABLE in più o con nomi che confondono', En='Tells you in Home when there are extra VB-CABLEs or confusing names'}" />
                         </StackPanel>
                         <ToggleSwitch x:Name="CableOption" Grid.Column="1" Tag="cable_rename_hint" Toggled="Option_Toggled" />
                     </Grid>

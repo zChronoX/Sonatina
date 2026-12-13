@@ -48,6 +48,8 @@ import sonatina_output
 import sonatina_radio
 import sonatina_winbt
 import sonatina_lowlat
+import sonatina_tidy
+from sonatina_fallback import CodecFallback
 from sonatina_common import (
     AAC_FRAME,
     AAC_LATM_OVERHEAD,
@@ -241,6 +243,10 @@ class SonatinaHost:
         self.lowlat = sonatina_lowlat.LowLatency(self)      # M3: live, per app
         self.eq = Equalizer(self.lib) if getattr(self.lib, "has_adaptive", False) else None   # M4
         self.windows_bt: bool | None = None   # Windows has its own Bluetooth radio (setup guide)
+        self.capture = None                   # where Windows' audio comes from (amain)
+        self.fallback = CodecFallback(self)   # 1.3.1: lighter codec when aptX breaks up
+        self.tidy: dict | None = None          # 1.3.1: what tidying the audio devices would do
+        self.devnodes: list[dict] = []
         self.winlink.on_found = self._on_windows_holds
         self.on_notice = None                 # tray balloon (text)
         self.battery: int | None = None       # headset battery %, this connection
@@ -255,7 +261,8 @@ class SonatinaHost:
 
     def codec_for(self, address: str) -> tuple[str, str]:
         h = self.s.headsets.get(address, {})
-        return h.get("codec", self.s.codec), h.get("ldac_quality", self.s.ldac_quality)
+        codec = self.fallback.codec_for(address) or h.get("codec", self.s.codec)
+        return codec, h.get("ldac_quality", self.s.ldac_quality)
 
     def _changed_state(self) -> None:
         """Something the tray shows changed (it polls every second: nothing to do)."""
@@ -374,6 +381,7 @@ class SonatinaHost:
 
     def _on_disconnection(self, reason) -> None:
         log.info("disconnected (reason 0x%02X)", reason)
+        self.fallback.reset()
         self.battery = None
         self.battery_warned = 101
         self.connection = None
@@ -643,6 +651,58 @@ class SonatinaHost:
             target = max(target, pump.target_ms)   # keep what late audio already taught it
         pump.set_target(target)
 
+    def headphones_connected(self) -> bool:
+        """For the loopback keep-alive (any thread: reads one attribute)."""
+        return self.state in ("streaming", "switching")
+
+    async def reopen_capture(self) -> None:
+        old = self.capture
+        if old is None or self.s.tone:
+            return
+        loop = asyncio.get_running_loop()
+        await loop.run_in_executor(None, old.stop)
+        new = await loop.run_in_executor(None, open_capture, self.s, self.ring,
+                                         self.headphones_connected)
+        new.start()
+        self.capture = new
+        log.info("capture now: %s", capture_kind(new))
+        self._changed()
+
+    async def refresh_tidy(self, with_devices: bool = False, log_inventory: bool = False) -> None:
+        """The tidy plan for the banner (1.3.1); Device Manager only when asked (slow)."""
+        loop = asyncio.get_running_loop()
+        try:
+            eps = await loop.run_in_executor(None, sonatina_tidy.list_endpoints)
+            if with_devices:
+                self.devnodes = await loop.run_in_executor(None, sonatina_tidy.list_devnodes)
+        except Exception as error:
+            log.debug("tidy check: %r", error)
+            return
+        if log_inventory:
+            log.info("audio devices: %s", sonatina_tidy.inventory_line(eps, self.devnodes))
+        plan = sonatina_tidy.make_plan(eps, self.devnodes, capture_kind(self.capture) == "loopback")
+        tidy = {"actions": plan.labels()}
+        if tidy != self.tidy:
+            self.tidy = tidy
+            self._changed_state()
+
+    async def watch_tidy(self) -> None:
+        if sys.platform != "win32":
+            return
+        await asyncio.sleep(5.0)
+        await self.refresh_tidy(with_devices=True, log_inventory=True)
+        while True:
+            await asyncio.sleep(60.0)
+            await self.refresh_tidy()
+
+    async def tidy_audio(self) -> bool:
+        """UAC prompt, then Sonatina.exe --tidy-audio; the plan is checked again after."""
+        loopback = capture_kind(self.capture) == "loopback"
+        ok = await asyncio.get_running_loop().run_in_executor(None, sonatina_tidy.run_elevated, loopback)
+        await asyncio.sleep(2.0)
+        await self.refresh_tidy(with_devices=True, log_inventory=True)
+        return ok
+
     async def check_windows_bt(self) -> None:
         try:
             self.windows_bt = await asyncio.to_thread(sonatina_winbt.windows_has_bluetooth)
@@ -852,6 +912,7 @@ class SonatinaHost:
         entry["codec"] = codec
         if ldac_quality:
             entry["ldac_quality"] = ldac_quality
+        self.fallback.override = None             # the user's choice wins over the fallback
         self._changed()
         if self.connection is not None and self.peer == norm_addr(address):
             if self.hfp.in_call:
@@ -886,6 +947,9 @@ class SonatinaHost:
             self.output.option_changed()
         if name == "wifi_avoid":
             self.radio.option_changed()
+        if name == "capture_loopback":              # 1.3.1: swapped while running
+            await self.reopen_capture()
+            return
         if name == "low_latency":                   # live since 1.3.0 (M3)
             await self.set_low_latency("on" if value else "off")
             return
@@ -996,10 +1060,15 @@ class SonatinaHost:
                         ("absolute_volume", "low_latency", "media_keys", "hfp_msbc", "ldac_adaptive",
                          "auto_output", "pause_on_disconnect", "wifi_avoid", "hfp_battery",
                          "mic_agc", "mic_gate", "codec_switch_live", "bt_conflict_check",
-                         "cable_rename_hint", "setup_done")},
+                         "cable_rename_hint", "setup_done", "capture_loopback",
+                         "codec_fallback")},
             "output": self.output.snapshot(),
             "low_latency": self.lowlat.snapshot(),
+            "fallback": self.fallback.snapshot(),
+            "tidy": self.tidy,
             "setup": {"done": bool(self.s.setup_done), "windows_bt": self.windows_bt},
+            "capture": None if self.capture is None else {
+                "kind": capture_kind(self.capture), "name": getattr(self.capture, "name", None)},
             "eq": None if self.eq is None else {
                 "freqs": list(EQ_FREQS), "presets": EQ_PRESETS, "gains": self.eq.gains,
                 "preamp_db": self.eq.preamp_db},
@@ -1099,10 +1168,46 @@ async def watch_suspend(interval: float = 2.0, gap: float = 10.0) -> None:
             raise SystemResumed(f"{elapsed:.0f} s")
 
 
-async def watch_capture(source) -> None:
+def open_capture(settings: Settings, ring, active=None):
+    """Where the audio of Windows comes from. 1.3.1: a loopback of the cable's playback
+    end (no microphone icon in the taskbar); recording "CABLE Output" stays as the
+    fallback and as the choice of whoever turns capture_loopback off."""
+    if settings.tone:
+        return ToneSource(ring)
+    if settings.capture_loopback and sys.platform == "win32":
+        try:
+            from sonatina_loopback import LoopbackCapture
+            return LoopbackCapture(ring, settings.volume_endpoint, active)
+        except Exception as error:
+            log.warning("loopback capture not available (%r): recording %s as before "
+                        "(Windows shows the microphone in use)", error, settings.capture)
+    try:
+        return CableCapture(ring, settings.capture)
+    except Exception as error:
+        if sys.platform != "win32":
+            raise
+        # tidied away when the loopback worked (1.3.1): show it again and retry
+        log.warning("%s not available (%r): showing it again", settings.capture, error)
+        if not sonatina_tidy.reveal_cable_capture(settings.volume_endpoint):
+            raise
+        try:
+            import sounddevice as sd
+            sd._terminate()
+            sd._initialize()
+        except Exception as refresh_error:
+            log.debug("PortAudio refresh: %r", refresh_error)
+        return CableCapture(ring, settings.capture)
+
+
+def capture_kind(capture) -> str:
+    return {"LoopbackCapture": "loopback", "CableCapture": "cable"}.get(type(capture).__name__, "tone")
+
+
+async def watch_capture(host) -> None:
     while True:
         await asyncio.sleep(1.0)
-        source.check()
+        if host.capture is not None:
+            host.capture.check()
 
 
 BARROT_VENDOR_IDS = ("33FA",)
@@ -1193,7 +1298,7 @@ async def amain(settings: Settings, on_host=None, stats_to_log: bool = False) ->
     host = SonatinaHost(settings)
     if on_host is not None:
         on_host(host)
-    source = ToneSource(host.ring) if settings.tone else CableCapture(host.ring, settings.capture)
+    host.capture = open_capture(settings, host.ring, host.headphones_connected)
 
     spec = settings.transport
     if settings.hfp_mode != "off" and spec.lower().startswith("usb"):
@@ -1232,14 +1337,16 @@ async def amain(settings: Settings, on_host=None, stats_to_log: bool = False) ->
         log.info("Sonatina on %s, paired: %s, preferred: %s", device.public_address,
                  ", ".join(host.headset_name(a) for a in sorted(host.paired)) or "none",
                  host.headset_name(settings.address))
-        source.start()
+        host.capture.start()
         tasks = [asyncio.create_task(host.keep_connected()),
                  asyncio.create_task(host.output.run()),
                  asyncio.create_task(host.radio.run()),
                  asyncio.create_task(host.lowlat.run()),
+                 asyncio.create_task(host.fallback.run()),
+                 asyncio.create_task(host.watch_tidy()),
                  asyncio.create_task(host.check_windows_bt()),
                  asyncio.create_task(host.follow_volume()),
-                 asyncio.create_task(watch_capture(source)),
+                 asyncio.create_task(watch_capture(host)),
                  asyncio.create_task(host.hfp.run())]
         if settings.stats:
             tasks.append(asyncio.create_task(host.print_stats(
@@ -1254,7 +1361,8 @@ async def amain(settings: Settings, on_host=None, stats_to_log: bool = False) ->
             suspend.cancel()
             for t in tasks:
                 t.cancel()
-            source.stop()
+            if host.capture is not None:
+                host.capture.stop()
             try:
                 await host.hfp.shutdown()
             except BaseException as error:
