@@ -47,11 +47,13 @@ STALL_S = 3.0                          # no packet for this long: reopen (endpoi
 
 def _interfaces():
     """IAudioCaptureClient / IAudioRenderClient (pycaw has only IAudioClient)."""
-    from comtypes import COMMETHOD, GUID, HRESULT, IUnknown
+    from ctypes import HRESULT
+
+    from comtypes import COMMETHOD, GUID, IUnknown
 
     class IAudioCaptureClient(IUnknown):
         _iid_ = GUID("{C8ADBD64-E71E-48a0-A4DE-185C395CD317}")
-        _methods_ = (
+        _methods_ = [
             COMMETHOD([], HRESULT, "GetBuffer",
                       (["out"], POINTER(POINTER(c_ubyte)), "ppData"),
                       (["out"], POINTER(c_uint32), "pNumFramesToRead"),
@@ -61,18 +63,18 @@ def _interfaces():
             COMMETHOD([], HRESULT, "ReleaseBuffer", (["in"], c_uint32, "NumFramesRead")),
             COMMETHOD([], HRESULT, "GetNextPacketSize",
                       (["out"], POINTER(c_uint32), "pNumFramesInNextPacket")),
-        )
+        ]
 
     class IAudioRenderClient(IUnknown):
         _iid_ = GUID("{F294ACFC-3146-4483-A7BF-ADDCA7C260E2}")
-        _methods_ = (
+        _methods_ = [
             COMMETHOD([], HRESULT, "GetBuffer",
                       (["in"], c_uint32, "NumFramesRequested"),
                       (["out"], POINTER(POINTER(c_ubyte)), "ppData")),
             COMMETHOD([], HRESULT, "ReleaseBuffer",
                       (["in"], c_uint32, "NumFramesWritten"),
                       (["in"], DWORD, "dwFlags")),
-        )
+        ]
 
     return IAudioCaptureClient, IAudioRenderClient
 
