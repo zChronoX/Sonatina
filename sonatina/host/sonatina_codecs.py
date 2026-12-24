@@ -3,6 +3,8 @@ configurations offered to the headphones."""
 
 from __future__ import annotations
 
+import array
+import collections
 import ctypes
 import logging
 import os
@@ -124,6 +126,21 @@ class CodecLib:
             L.sont_eq_set.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_float), ctypes.c_float]
             L.sont_eq_process.restype = None
             L.sont_eq_process.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint]
+        self.has_eld = hasattr(L, "sont_eld_create")   # codec version >= 8 (1.4.0)
+        if self.has_eld:
+            L.sont_eld_create.restype = ctypes.c_void_p
+            L.sont_eld_create.argtypes = [ctypes.c_char_p, ctypes.c_uint]
+            L.sont_eld_destroy.argtypes = [ctypes.c_void_p]
+            L.sont_eld_decode.restype = ctypes.c_int
+            L.sont_eld_decode.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint,
+                                          ctypes.c_char_p, ctypes.c_uint]
+            L.sont_sp_create.restype = ctypes.c_void_p
+            L.sont_sp_create.argtypes = [ctypes.c_uint]
+            L.sont_sp_destroy.argtypes = [ctypes.c_void_p]
+            L.sont_sp_set.restype = None
+            L.sont_sp_set.argtypes = [ctypes.c_void_p, ctypes.c_float, ctypes.c_float]
+            L.sont_sp_process.restype = None
+            L.sont_sp_process.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint]
         self.has_gain = hasattr(L, "sont_pcm_gain")   # codec version >= 2
         if self.has_gain:
             L.sont_pcm_gain.restype = None
@@ -189,6 +206,68 @@ class Equalizer:
     def close(self) -> None:
         if self.handle:
             self.lib.sont_eq_destroy(self.handle)
+            self.handle = None
+
+
+class MusicEffects:
+    """Spatial audio and the lowering of the music while somebody talks (AirPods, 1.4.0),
+    between the equalizer and the volume. Costs nothing while both are off."""
+
+    def __init__(self, lib: CodecLib) -> None:
+        self.lib = lib.lib
+        self.handle = self.lib.sont_sp_create(RATE) if lib.has_eld else None
+        self.has_gain = lib.has_gain
+        self.spatial = False
+        self.wet = False                 # what the last block was: a change is crossfaded
+        self.recent: collections.deque = collections.deque(maxlen=12)   # last 32 ms while off
+        self.gain = 1.0
+        self.want = 1.0
+
+    def set_spatial(self, on: bool, yaw: float = 0.0, room: float = 0.6) -> None:
+        self.spatial = bool(on) and self.handle is not None
+        if self.spatial:
+            self.lib.sont_sp_set(self.handle, float(yaw), float(room))
+
+    def duck(self, gain: float) -> None:
+        self.want = max(0.05, min(1.0, float(gain)))
+
+    def process(self, pcm: bytes, frames: int) -> bytes:
+        if not self.spatial and not self.wet:
+            self.recent.append((pcm, frames))
+        else:
+            while self.recent:              # the echoes of the room start from the real past: no click
+                old, n = self.recent.popleft()
+                self.lib.sont_sp_process(self.handle, ctypes.create_string_buffer(old, len(old)), n)
+            buf = ctypes.create_string_buffer(pcm, len(pcm))
+            self.lib.sont_sp_process(self.handle, buf, frames)
+            if self.spatial and self.wet:
+                pcm = buf.raw
+            else:
+                pcm = self._fade(pcm, buf.raw, frames, self.spatial)
+                self.wet = self.spatial
+        if (self.gain != 1.0 or self.want != 1.0) and self.has_gain:
+            seconds = 0.35 if self.want < self.gain else 1.2      # down quickly, back gently
+            step = frames / RATE / seconds
+            new = max(self.want, self.gain - step) if self.want < self.gain else min(self.want, self.gain + step)
+            buf = ctypes.create_string_buffer(pcm, len(pcm))
+            self.lib.sont_pcm_gain(buf, frames, 2, int(self.gain * 65536), int(new * 65536))
+            self.gain = new
+            pcm = buf.raw
+        return pcm
+
+    @staticmethod
+    def _fade(dry: bytes, wet: bytes, frames: int, into_wet: bool) -> bytes:
+        a, b = (array.array("h", dry), array.array("h", wet)) if into_wet else \
+            (array.array("h", wet), array.array("h", dry))
+        for i in range(frames):
+            t = (i + 1) / frames
+            for c in (2 * i, 2 * i + 1):
+                a[c] = int(a[c] + (b[c] - a[c]) * t)
+        return a.tobytes()
+
+    def close(self) -> None:
+        if self.handle:
+            self.lib.sont_sp_destroy(self.handle)
             self.handle = None
 
 

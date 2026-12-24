@@ -67,7 +67,7 @@ class Ep:
 
 @dataclass
 class Action:
-    kind: str            # rename | hide | remove
+    kind: str            # rename | hide | show | remove
     target: str          # endpoint id or device instance id
     name: str            # what the user recognises
     new_name: str = ""
@@ -92,6 +92,13 @@ def _cable_plan(eps: list[Ep], key: str, loopback: bool, plan: Plan) -> None:
     capture = [e for e in eps if e.flow == "capture" and e.state == ACTIVE and key.lower() in e.name.lower()]
     stereo = [e for e in render if not is_16ch(e.name)]
     keeper = stereo[0] if stereo else None
+    if keeper is None:          # the copy left was hidden by us as "extra": it is needed now
+        for e in eps:
+            if e.state == DISABLED and key.lower() in e.name.lower() and not is_16ch(e.name) \
+                    and (e.flow == "render" or key == MIC_KEY):
+                plan.actions.append(Action("show", e.id, e.name, it=f"Mostro di nuovo «{e.name}» (serve)",
+                                           en=f"Show “{e.name}” again (needed)"))
+        return
     is_mic = key == MIC_KEY
     for e in render:
         if is_16ch(e.name):
@@ -133,6 +140,13 @@ def _ghost_plan(devnodes: list[dict], plan: Plan) -> None:
                 plan.actions.append(Action("remove", str(d["InstanceId"]), str(d.get("FriendlyName")),
                                            it=f"Rimuovo una copia fantasma di «{product}» (non collegata)",
                                            en=f"Remove a ghost copy of “{product}” (not plugged in)"))
+        # the driver installed twice (2026-12-24): Windows starts one copy or the other at
+        # each boot. One is enough: keep a working one
+        present.sort(key=lambda d: (d.get("Status") != "OK", str(d.get("InstanceId"))))
+        for d in present[1:]:
+            plan.actions.append(Action("remove", str(d["InstanceId"]), str(d.get("FriendlyName")),
+                                       it=f"Rimuovo la seconda installazione di «{product}»",
+                                       en=f"Remove the second installation of “{product}”"))
 
 
 def make_plan(eps: list[Ep], devnodes: list[dict], loopback: bool) -> Plan:
@@ -187,7 +201,8 @@ def inventory_line(eps: list[Ep], devnodes: list[dict] | None = None) -> str:
     line = "; ".join(vb) or "no VB-Audio endpoints"
     if devnodes is not None:
         line += " | devices: " + "; ".join(
-            f"{d.get('InstanceId')}={'present' if d.get('Present') else 'ghost'}" for d in devnodes)
+            f"{d.get('InstanceId')}={'present ' + str(d.get('Status')) if d.get('Present') else 'ghost'}"
+            for d in devnodes)
     return line
 
 
@@ -242,8 +257,8 @@ def apply(plan: Plan) -> list[tuple[Action, str | None]]:
         try:
             if a.kind == "rename":
                 rename_endpoint(a.target, a.new_name)
-            elif a.kind == "hide":
-                set_visible(a.target, False)
+            elif a.kind in ("hide", "show"):
+                set_visible(a.target, a.kind == "show")
             elif a.kind == "remove":
                 remove_device(a.target)
             log.info("tidy: %s %s%s: ok", a.kind, a.name, f" -> {a.new_name}" if a.new_name else "")

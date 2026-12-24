@@ -49,6 +49,7 @@ import sonatina_radio
 import sonatina_winbt
 import sonatina_lowlat
 import sonatina_tidy
+from sonatina_airpods import SPATIAL_MODES, AirPods
 from sonatina_fallback import CodecFallback
 from sonatina_common import (
     AAC_FRAME,
@@ -98,6 +99,7 @@ from sonatina_codecs import (
     Equalizer,
     ldac_config,
     LdacEncoder,
+    MusicEffects,
     sbc_config,
     SbcEncoder,
 )
@@ -235,6 +237,7 @@ class SonatinaHost:
         self.avdtp = None                     # AVDTP signalling of the connection (codec switch)
         self.mtu_holder = {"mtu": 679}
         self.switch_lock = asyncio.Lock()
+        self.media_lock = asyncio.Lock()      # A2DP being restarted for the AirPods microphone
         self.ldac_quality_in_use: str | None = None
         self.hfp = sonatina_hfp.HfpGateway(self)
         self.output = sonatina_output.OutputSwitcher(self)
@@ -245,6 +248,9 @@ class SonatinaHost:
         self.windows_bt: bool | None = None   # Windows has its own Bluetooth radio (setup guide)
         self.capture = None                   # where Windows' audio comes from (amain)
         self.fallback = CodecFallback(self)   # 1.3.1: lighter codec when aptX breaks up
+        self.fx = MusicEffects(self.lib) if getattr(self.lib, "has_gain", False) else None   # 1.4.0
+        self.duck_at = 0.0
+        self.airpods = AirPods(self)          # 1.4.0: control channel of the AirPods
         self.tidy: dict | None = None          # 1.3.1: what tidying the audio devices would do
         self.devnodes: list[dict] = []
         self.winlink.on_found = self._on_windows_holds
@@ -330,6 +336,7 @@ class SonatinaHost:
         self.winlink.reset()
         connection.on("disconnection", self._on_disconnection)
         self.hfp.on_connected(connection)
+        self.airpods.on_connected(connection)
         self.remote.start(connection)
         self.session_task = loop.create_task(self._session(connection, peer))
 
@@ -355,7 +362,9 @@ class SonatinaHost:
     BATTERY_WARN = (15, 5)
 
     def on_battery(self, percent: int, source: str) -> None:
-        """Battery level reported by the headset (HFP)."""
+        """Battery level reported by the headset (HFP, or the AirPods themselves)."""
+        if source != "airpods" and self.airpods.battery:
+            return                         # one number for both AirPods, less precise
         percent = max(0, min(100, int(percent)))
         old = self.battery
         self.battery, self.battery_source = percent, source
@@ -392,6 +401,7 @@ class SonatinaHost:
         self.codec_in_use = None
         self.ldac_quality_in_use = None
         self.hfp.on_disconnected()
+        self.airpods.on_disconnected()
         self.remote.stop()
         if self.pump:
             asyncio.get_running_loop().create_task(self.pump.stop())
@@ -442,6 +452,7 @@ class SonatinaHost:
             await self._open_stream(protocol, *picked, ldac_quality)
             self.state = "streaming"
             self.remote.on_streaming()
+            self.airpods.on_streaming()
             self.hfp.start_slc()
             if self.s.address != peer:   # the headset in use becomes the active one
                 self.s.address = peer
@@ -476,6 +487,7 @@ class SonatinaHost:
         self.pump = MediaPump(self.ring, make_encoder, self.volume, self.jitter_target_ms())
         self.pump.adaptive = bool(self.s.ldac_adaptive)
         self.pump.eq = self.eq
+        self.pump.fx = self.fx
         self._apply_eq()
         self.headset_delay_ms = None
         source = protocol.add_source(config, self.pump, delay_reporting)
@@ -498,7 +510,7 @@ class SonatinaHost:
         from bumble.avdtp import State
         protocol, stream, peer = self.avdtp, self.stream, self.peer
         if (protocol is None or stream is None or peer is None or self.connection is None
-                or self.state != "streaming" or self.hfp.in_call):
+                or self.state != "streaming" or self.hfp.in_call or self.media_lock.locked()):
             return False
         async with self.switch_lock:
             codec, quality = self.codec_for(peer)
@@ -515,22 +527,31 @@ class SonatinaHost:
             old = CODEC_NAMES.get(self.codec_in_use or "", "?")
             self.output.expect_reconnect()        # headset buttons during the switch are not the user's
             self.state = "switching"
+            # far away the radio needs seconds for what is already queued: no more audio,
+            # let the queue go out, then the AVDTP commands behind it are not late
+            # (2026-12-20 and 23: SUSPEND timed out at -47 dB)
             try:
-                if stream.state == State.STREAMING:
-                    await asyncio.wait_for(stream.stop(), 3.0)
                 if self.pump is not None:
+                    link = self.pump.link
                     await self.pump.stop()
-                await asyncio.wait_for(stream.close(), 3.0)
+                    for _ in range(20):
+                        if link is None or not link.waiting():
+                            break
+                        await asyncio.sleep(0.1)
+                if stream.state == State.STREAMING:
+                    await asyncio.wait_for(stream.stop(), 8.0)
+                await asyncio.wait_for(stream.close(), 8.0)
                 self.stream = None
                 try:
-                    await asyncio.wait_for(self._open_stream(protocol, key, choice, quality), 5.0)
+                    await asyncio.wait_for(self._open_stream(protocol, key, choice, quality), 8.0)
                 except Exception as error:     # some headsets need a moment after CLOSE
                     log.info("codec change: headset not ready (%r), retrying", error)
                     await asyncio.sleep(0.5)
-                    await asyncio.wait_for(self._open_stream(protocol, key, choice, quality), 5.0)
+                    await asyncio.wait_for(self._open_stream(protocol, key, choice, quality), 8.0)
             except Exception as error:
                 log.warning("codec change on the running link failed (%r): reconnecting", error)
                 self.state = "error"
+                self.fallback.hold()               # the codec we were moving to stays chosen
                 try:
                     if self.connection is not None:
                         await self.connection.disconnect()
@@ -632,6 +653,64 @@ class SonatinaHost:
                 await self.connection.disconnect()
             except Exception:
                 pass
+
+    async def restart_media(self) -> None:
+        """A short A2DP stop and start: the AirPods change audio session (with or without
+        their microphone) only when the music starts again."""
+        if self.connection is None or self.state != "streaming":
+            return
+        async with self.media_lock:
+            self.output.expect_reconnect()      # a PAUSE from the headset now is not the user's
+            await self.suspend_media()
+            await asyncio.sleep(0.1)
+            await self.resume_media()
+
+    # -- AirPods (1.4.0) -----------------------------------------------------------
+    def apply_spatial(self) -> None:
+        if self.fx is None:
+            return
+        on = self.s.airpods_spatial != "off" and self.airpods.ready
+        yaw = self.airpods.yaw if self.s.airpods_spatial == "head" else 0.0
+        self.fx.set_spatial(on, yaw, max(0, min(100, int(self.s.airpods_spatial_room))) / 100)
+
+    def set_head(self, yaw: float) -> None:
+        if self.fx is not None and self.fx.spatial:
+            self.fx.set_spatial(True, yaw, max(0, min(100, int(self.s.airpods_spatial_room))) / 100)
+
+    def set_duck(self, gain: float) -> None:
+        """Conversation awareness: 1.0 = the music as it was."""
+        if self.fx is None or gain == self.fx.want:
+            return
+        log.info("conversation: music at %.0f%%", gain * 100)
+        self.fx.duck(gain)
+        self.duck_at = time.monotonic()
+
+    async def airpods_set(self, name: str, value) -> None:
+        """A setting of the AirPods page: Sonatina's own ones first, then the AirPods'."""
+        a = self.airpods
+        if name == "spatial":
+            if value not in SPATIAL_MODES:
+                raise ValueError("spatial")
+            self.s.airpods_spatial = value
+            self._changed()
+            log.info("spatial audio: %s", value)
+        elif name == "spatial_room":
+            self.s.airpods_spatial_room = max(0, min(100, int(value)))
+            self._changed()
+        elif name == "recenter":
+            a.recenter()
+            return
+        elif name == "ear_detection":           # ours, and the sensor if they let us
+            self.s.airpods_ear_pause = bool(value)
+            self._changed()
+            if name in (a.snapshot() or {}).get("switches", {}):
+                await a.set(name, value)
+            return
+        else:
+            await a.set(name, value)
+            return
+        self.apply_spatial()
+        a.update_motion()
 
     def max_packet_ms(self) -> int:
         """Audio waits until its packet is full: smaller packets in low-latency mode."""
@@ -945,6 +1024,16 @@ class SonatinaHost:
             self.pump.adaptive = bool(value)        # live, no reconnection
         if name == "auto_output" and value:
             self.output.option_changed()
+        if name == "airpods_controls":
+            await self.airpods.option_changed()
+        if name == "airpods_duck" and not value:
+            self.set_duck(1.0)
+        if name == "airpods_hires_mic":
+            self.hfp.eld_failures = self.hfp.eld_stalls = 0
+            if not value and self.hfp.codec == "eld":
+                await self.hfp.leave_call()          # the hands-free profile takes over
+        if name == "airpods_spatial_invert":
+            self.airpods.recenter()
         if name == "wifi_avoid":
             self.radio.option_changed()
         if name == "capture_loopback":              # 1.3.1: swapped while running
@@ -1010,6 +1099,8 @@ class SonatinaHost:
         while True:
             self.volume.poll()
             self.remote.on_windows_volume()
+            if self.fx is not None and self.fx.want < 1.0 and time.monotonic() - self.duck_at > 60.0:
+                self.set_duck(1.0)               # the "talking is over" message got lost
             await asyncio.sleep(0.1)
 
     def snapshot(self) -> dict:
@@ -1029,6 +1120,7 @@ class SonatinaHost:
                 "preferred": address == self.s.address, "connected": address == self.peer,
                 "paired": address in self.paired, "msbc_broken": bool(h.get("msbc_broken")),
                 "battery": h.get("battery"), "battery_at": h.get("battery_at"),
+                "apple": bool(h.get("apple")), "airpods": h.get("airpods"),
                 "eq": {"on": bool((h.get("eq") or {}).get("on")),
                        "preset": (h.get("eq") or {}).get("preset", "flat"),
                        "custom": list((h.get("eq") or {}).get("custom") or [0] * len(EQ_FREQS))}})
@@ -1061,7 +1153,11 @@ class SonatinaHost:
                          "auto_output", "pause_on_disconnect", "wifi_avoid", "hfp_battery",
                          "mic_agc", "mic_gate", "codec_switch_live", "bt_conflict_check",
                          "cable_rename_hint", "setup_done", "capture_loopback",
-                         "codec_fallback")},
+                         "codec_fallback", "airpods_controls", "airpods_ear_pause", "airpods_duck",
+                         "airpods_hires_mic", "airpods_spatial_invert")},
+            "airpods": self.airpods.snapshot(),
+            "spatial": {"mode": self.s.airpods_spatial, "room": self.s.airpods_spatial_room,
+                        "active": bool(self.fx is not None and self.fx.spatial)},
             "output": self.output.snapshot(),
             "low_latency": self.lowlat.snapshot(),
             "fallback": self.fallback.snapshot(),
@@ -1078,7 +1174,7 @@ class SonatinaHost:
             "battery": None if self.battery is None else {"percent": self.battery, "source": self.battery_source},
             "radio": self.radio.snapshot(),
             "mic": {"mode": self.s.hfp_mode, "msbc": bool(self.s.hfp_msbc), "cable": hf.mic_key,
-                    "ready": hf.ready, "in_call": hf.in_call, "codec": hf.codec, "apps": apps,
+                    "ready": hf.ready or hf.eld_ready, "muted": hf.muted, "in_call": hf.in_call, "codec": hf.codec, "apps": apps,
                     "dismissed": hf.dismissed, "level": round(audio.level, 3) if audio else 0.0,
                     "frames_ok": audio.frames_ok if audio else 0,
                     "frames_lost": audio.frames_lost if audio else 0,
@@ -1113,7 +1209,7 @@ class SonatinaHost:
     def summary(self) -> str:
         """One line for the tray tooltip."""
         p = self.pump
-        if self.hfp.in_call:
+        if self.hfp.voice_link:
             return f"{self.headset_name(self.peer)}: {self.hfp.summary()}{self.battery_text()}"
         if self.state == "streaming" and p is not None and p.encoder is not None:
             vol = "" if self.volume.last is None else (
@@ -1126,6 +1222,8 @@ class SonatinaHost:
             if self.radio.level == "weak":
                 vol += tr(" · segnale debole", " · weak signal")
             vol += self.battery_text()
+            if self.hfp.in_call:
+                vol += tr(" · microfono HD", " · HD microphone")
             return f"{self.headset_name(self.peer)}: {p.encoder.name} {p.encoder.kbps} kbit/s{vol}"
         if self.discovering:
             return tr("Sonatina: ricerca cuffie...", "Sonatina: looking for headphones...")

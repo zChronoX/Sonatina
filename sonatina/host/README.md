@@ -14,6 +14,8 @@ Nessun driver kernel nostro: Secure Boot resta attivo.
 - `sonatina_settings.py`: `settings.json`; `sonatina_common.py`: costanti, percorsi, lingua.
 - `sonatina_tray.py` (icona e menu), `sonatina_ipc.py` (canale con la finestra),
   `sonatina_avrcp.py`, `sonatina_media.py` (tasti), `sonatina_hfp.py` (microfono).
+- `sonatina_aacp.py` (protocollo delle AirPods, solo byte), `sonatina_airpods.py` (canale di
+  controllo, stato, comandi), `sonatina_eldmic.py` (microfono AAC-ELD accanto alla musica).
 - `codec/sonatina_codec.dll`: SBC, LDAC, AAC (FDK), aptX, mSBC e ricampionatore, compilato con
   mingw-w64 da `codec/build_codec.sh` (`codec/sonatina_codec.c` è l'interfaccia C; `codec/src` i
   wrapper SBC/LDAC nati per il driver kernel, ora in `archive/`; `codec/third_party` le librerie).

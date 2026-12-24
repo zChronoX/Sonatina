@@ -611,6 +611,7 @@ class MediaPump:
         self.link: LinkBacklog | None = None     # packets waiting for the radio (sonatina_radio)
         self.packet_s = PUSH_SAMPLES / RATE      # audio carried by the last packet
         self.eq = None            # Equalizer (M4), shared with the host
+        self.fx = None            # MusicEffects (1.4.0), shared with the host
 
     def set_target(self, target_ms: int) -> None:
         """New jitter-buffer target while playing (low latency on/off): the servo moves
@@ -717,6 +718,8 @@ class MediaPump:
                     self.last_audio = now
                 if self.eq is not None:
                     pcm = self.eq.process(pcm, PUSH_SAMPLES)
+                if self.fx is not None:
+                    pcm = self.fx.process(pcm, PUSH_SAMPLES)
                 if self.volume is not None:
                     pcm = self.volume.apply(pcm, PUSH_SAMPLES)
                 for payload, samples in self.encoder.push(pcm):

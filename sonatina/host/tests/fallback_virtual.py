@@ -72,6 +72,40 @@ async def main():
     for _ in range(60):
         await second(0.5)
     assert host.pump.encoder.name == 'AAC'
+    # 1.4.0: the change does not work on the running link (20 and 23/12): we reconnect, and
+    # the lighter codec must still be chosen there; the notice comes when it really plays
+    fb.reset()
+    notices.clear()
+    await host.set_codec(addrs[1], 'aptx')
+    await asyncio.sleep(0.5)
+    assert host.pump.encoder.name.startswith('aptX')
+
+    async def never_answers():
+        raise asyncio.TimeoutError()
+    host.stream.stop = never_answers
+    await second(0)
+    for _ in range(40):
+        await second(0.5)
+        if fb.override:
+            break
+    assert host.state in ('error', 'idle') and fb.override == (addrs[1], 'aac') and not notices, (host.state, notices)
+    for _ in range(30):
+        await asyncio.sleep(0.1)
+        if host.connection is None:
+            break
+    assert host.connection is None and fb.override == (addrs[1], 'aac'), 'kept across our reconnection'
+    await devs[0].connect(addrs[1], transport=PhysicalTransport.BR_EDR)
+    for _ in range(50):
+        await asyncio.sleep(0.1)
+        if host.state == 'streaming':
+            break
+    assert host.pump.encoder.name == 'AAC', host.pump.encoder.name
+    await second(0)
+    assert len(notices) == 1 and 'AAC' in notices[0], notices
+    await host.connection.disconnect()          # a normal disconnection: the preference is back
+    await asyncio.sleep(0.2)
+    assert fb.override is None and fb.codec_for(addrs[1]) is None
+    print('override kept across our own reconnection only OK')
     # switched off: nothing happens
     host.fallback.reset()
     host.s.codec_fallback = False

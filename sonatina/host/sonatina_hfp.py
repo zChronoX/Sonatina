@@ -25,6 +25,8 @@ import asyncio
 import concurrent.futures
 import logging
 import sys
+import time
+from typing import Any
 
 log = logging.getLogger("sonatina.hfp")
 
@@ -167,6 +169,8 @@ class HfpGateway:
     WATCH_S = 0.5
     ENTER_AFTER_S = 0.4
     LEAVE_AFTER_S = 2.0
+    ELD_RESTART_S = 0.8          # AirPods stream: from the request to the restart of the music
+    ELD_STALL_S = 2.0
 
     def __init__(self, host) -> None:
         self.host = host
@@ -179,7 +183,7 @@ class HfpGateway:
         self.ag_ready: asyncio.Future | None = None
         self.headset_mux = False
         self.sco = None
-        self.audio: ScoAudio | None = None
+        self.audio: Any = None          # ScoAudio, or EldMic with the AirPods
         self.codec: str | None = None
         self.in_call = False
         self.busy = asyncio.Lock()
@@ -190,6 +194,10 @@ class HfpGateway:
         self.mic_since: float | None = None
         self.idle_since: float | None = None
         self.sco_failures = 0
+        self.muted = False              # from the stem of the AirPods, for this call only
+        self.eld_failures = 0           # AirPods stream that did not start (2: hands-free instead)
+        self.eld_stalls = 0
+        self.eld_since = 0.0
         self.slc_task: asyncio.Task | None = None
         self.last_error: str | None = None
         self.lane: ScoOutLane | None = None   # set by amain on USB adapters
@@ -299,6 +307,16 @@ class HfpGateway:
     def ready(self) -> bool:
         return self.ag_ready is not None and self.ag_ready.done() and not self.ag_ready.cancelled()
 
+    @property
+    def eld_ready(self) -> bool:
+        """The AirPods can stream their microphone next to the music (1.4.0)."""
+        return self.connection is not None and self.eld_failures < 2 and self.host.airpods.can_stream_mic
+
+    @property
+    def voice_link(self) -> bool:
+        """A hands-free (SCO) call: the music is suspended. False for the AirPods stream."""
+        return self.in_call and self.codec != "eld"
+
     async def _slc(self, connection) -> None:
         from bumble import hfp, rfcomm
 
@@ -394,8 +412,12 @@ class HfpGateway:
 
     async def enter_call(self) -> bool:
         async with self.busy:
-            if self.in_call or not self.ready or self.connection is None:
+            if self.in_call or self.connection is None:
                 return self.in_call
+            if self.eld_ready:
+                return await self._enter_eld()
+            if not self.ready:
+                return False
             codec = self.choose_codec()
             try:
                 log.info("call mode: starting (%s)", codec)
@@ -437,11 +459,86 @@ class HfpGateway:
             self.host._changed_state()
             return True
 
+    async def _enter_eld(self) -> bool:
+        """The microphone of the AirPods over their own channel, the music goes on. The
+        AirPods switch their audio session when the music restarts, hence the short stop."""
+        from sonatina_eldmic import EldMic
+
+        airpods = self.host.airpods
+        self.eld_failures += 1                   # taken back once the frames arrive
+        try:
+            self._open_mic_out()
+            sink = self.mic_out.write if self.mic_out is not None else (lambda _pcm: None)
+            audio = EldMic(self.lib.lib, sink, float(self.s.mic_gain_db), self.s)
+            audio.muted = self.muted
+            self.audio = audio
+            log.info("microphone: AirPods stream starting (AAC-ELD)")
+            airpods.start_mic(audio.on_message)
+            await asyncio.sleep(self.ELD_RESTART_S)
+            await self.host.restart_media()
+            for _ in range(30):
+                if audio.frames_ok >= 10:
+                    break
+                await asyncio.sleep(0.1)
+            else:
+                raise RuntimeError(f"{audio.messages} messages, {audio.frames_ok} good frames")
+        except Exception as error:
+            self.last_error = repr(error)
+            log.warning("microphone: AirPods stream not working (%r)%s", error,
+                        ": using the hands-free profile" if self.eld_failures >= 2 else "")
+            airpods.stop_mic()
+            self._stop_audio()
+            await self.host.restart_media()
+            return False
+        self.eld_failures = 0
+        self.in_call = True
+        self.codec = "eld"
+        self.eld_since = time.monotonic()
+        log.info("microphone: AirPods, AAC-ELD 64 kHz -> %s, the music goes on",
+                 self.mic_out.name if self.mic_out else "-")
+        self.host._changed_state()
+        return True
+
+    async def _leave_eld(self) -> None:
+        if self.audio is not None:
+            log.info("microphone closed: %s", self.audio.stats())
+        self.host.airpods.stop_mic()
+        self._stop_audio()
+        self.codec = None
+        await self.host.restart_media()
+        self.host._changed_state()
+
+    async def _watch_eld(self) -> None:
+        """The stream stopped by itself: start it again, twice at most in a short time."""
+        audio = self.audio
+        if audio is None or self.codec != "eld" or audio.silent_for() < self.ELD_STALL_S:
+            return
+        short = time.monotonic() - self.eld_since < 60.0
+        log.warning("microphone: nothing from the AirPods for %.0f s, starting again", self.ELD_STALL_S)
+        muted = self.muted
+        await self.leave_call()
+        self.muted = muted                       # still the same call for the user
+        self.eld_failures = self.eld_stalls = (self.eld_stalls + 1 if short else 0)
+
+    def toggle_mute(self) -> bool | None:
+        """Microphone muted or not for the apps (stem of the AirPods); None: not in use."""
+        if self.audio is None:
+            return None
+        self.muted = not self.muted
+        self.audio.muted = self.muted
+        log.info("microphone %s", "muted" if self.muted else "on again")
+        self.host._changed_state()
+        return self.muted
+
     async def leave_call(self) -> None:
         async with self.busy:
             if not self.in_call:
                 return
             self.in_call = False
+            self.muted = False
+            if self.codec == "eld":
+                await self._leave_eld()
+                return
             if self.audio is not None:
                 log.info("call ended: %s%s", self.audio.stats(),
                          f", {self.lane.stats()}" if self.lane is not None else "")
@@ -517,7 +614,7 @@ class HfpGateway:
                 log.info("SCO %s failed: %r", name, error)
         raise RuntimeError(f"no synchronous link ({last!r})")
 
-    def _start_audio(self, link, codec: str) -> None:
+    def _open_mic_out(self) -> None:
         if self.mic_out is None and self.mic_key:
             try:
                 out = self.make_mic_out(self.mic_key)
@@ -525,6 +622,9 @@ class HfpGateway:
                 self.mic_out = out
             except Exception as error:
                 log.warning("microphone output not available (%r)", error)
+
+    def _start_audio(self, link, codec: str) -> None:
+        self._open_mic_out()
         sink = self.mic_out.write if self.mic_out is not None else (lambda _pcm: None)
         host = self.device.host
         handle = link.handle
@@ -536,6 +636,7 @@ class HfpGateway:
                               float(self.s.mic_gain_db),
                               lambda sdu: host.send_sco_sdu(connection_handle=handle, sdu=sdu),
                               lane=self.lane, settings=self.s)
+        self.audio.muted = self.muted
         seconds = ScoDump.seconds_from_env()
         if seconds > 0:
             self.audio.dump = ScoDump(codec, seconds)
@@ -555,6 +656,8 @@ class HfpGateway:
         if not self.in_call:
             return
         self.in_call = False
+        if self.codec == "eld":
+            self.host.airpods.stop_mic()
         self._stop_audio()
         link, self.sco = self.sco, None
         if link is not None:
@@ -601,7 +704,8 @@ class HfpGateway:
                                 "microphone cannot reach the apps")
             try:
                 wanted = await self._wanted(now)
-                if wanted and not self.in_call and self.ready and self.sco_failures < 3:
+                await self._watch_eld()
+                if wanted and not self.in_call and (self.eld_ready or self.ready and self.sco_failures < 3):
                     if await self.enter_call() and self.codec == "msbc":
                         msbc_check_at = now + 1.5          # warm-up: the link starts with zeros
                         self._msbc_window = None
@@ -609,7 +713,9 @@ class HfpGateway:
                     await self.leave_call()
                 if self.in_call and self.audio is not None and now >= getattr(self, "_next_stats", 0.0):
                     first = now - self.audio.started < 60
-                    if getattr(self, "_stats_shown", False):
+                    if self.codec == "eld":
+                        log.info("microphone: %s, loop lag max %.0f ms", self.audio.stats(), self._take_lag_ms())
+                    elif getattr(self, "_stats_shown", False):
                         log.info("call: %s; %s, %s, windows ring %d ms underruns %d dropped %d smp,"
                                  " loop lag max %.0f ms", self.audio.window_stats(), self.audio.stats(),
                                  self.lane.stats() if self.lane else "-", self.host.ring.level_ms(),
@@ -693,6 +799,8 @@ class HfpGateway:
     def summary(self) -> str | None:
         if not self.in_call:
             return None
+        if self.codec == "eld":
+            return tr("microfono in alta qualità", "high-quality microphone")
         codec = "mSBC 16 kHz" if self.codec == "msbc" else "CVSD 8 kHz"
         return tr("chiamata", "call") + f" ({codec})"
 
@@ -703,7 +811,8 @@ class HfpGateway:
             return tr("Microfono virtuale non trovato (installa Hi-Fi Cable)",
                       "No virtual microphone (install Hi-Fi Cable)")
         if self.in_call:
-            return tr("Microfono attivo su ", "Microphone live on ") + self.mic_key
-        if self.ready:
+            return (tr("Microfono silenziato su ", "Microphone muted on ") if self.muted
+                    else tr("Microfono attivo su ", "Microphone live on ")) + self.mic_key
+        if self.ready or self.eld_ready:
             return tr("Microfono pronto: ", "Microphone ready: ") + self.mic_key
         return tr("Microfono: in attesa delle cuffie", "Microphone: waiting for the headset")

@@ -60,6 +60,14 @@ class Settings:
     cable_rename_hint: bool = True  # suggest renaming the cable "Sonatina Audio"
     codec_fallback: bool = True   # 1.3.1: lighter adaptive codec when aptX keeps breaking up
     capture_loopback: bool = True  # 1.3.1: loopback of the cable, no microphone icon
+    # AirPods (1.4.0)
+    airpods_controls: bool = True  # the control channel (battery L/R/case, modes, ears...)
+    airpods_ear_pause: bool = True  # pause when one comes out of the ear, play when it is back
+    airpods_duck: bool = True     # conversation awareness lowers the music
+    airpods_hires_mic: bool = False  # experimental: AAC-ELD microphone while the music plays
+    airpods_spatial: str = "off"  # experimental: off | fixed | head (follows the head)
+    airpods_spatial_room: int = 60  # 0..100: how much of the virtual room
+    airpods_spatial_invert: bool = False  # the sound turns the wrong way: other sign
     setup_done: bool = False      # the setup guide (M6) was finished or skipped
     low_latency_mode: str = ""    # off | on | apps ("" = from low_latency, 1.2 settings)
     low_latency_apps: list = field(default_factory=list)   # exe names, mode "apps"
@@ -75,7 +83,8 @@ SAVED_FIELDS = ("transport", "address", "codec", "ldac_quality", "sbc_max_bitpoo
                 "hfp_battery", "mic_denoise", "mic_agc", "mic_gate",
                 "codec_switch_live", "bt_conflict_check", "cable_rename_hint",
                 "low_latency_mode", "low_latency_apps", "setup_done", "capture_loopback",
-                "codec_fallback")
+                "codec_fallback", "airpods_controls", "airpods_ear_pause", "airpods_duck",
+                "airpods_hires_mic", "airpods_spatial", "airpods_spatial_room", "airpods_spatial_invert")
 
 
 def load_settings(path: str) -> Settings:

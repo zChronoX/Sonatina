@@ -25,7 +25,7 @@ public sealed partial class MicPage : Page, IStatusView
         {
             var host = Status.Host(s);
             var mic = J.At(s, "host", "mic");
-            bool inCall = Status.InCall(s);
+            bool inCall = Status.MicLive(s), hd = Status.HdMic(s);
             string mode = J.S(mic, "mode") ?? "auto";
 
             SubTitle.Text = J.S(mic, "status") ?? J.S(s, "app", "tooltip") ?? "";
@@ -37,14 +37,15 @@ public sealed partial class MicPage : Page, IStatusView
             MicText.Text = text;
             MeterHint.Text = Status.MeterHint(s);
             Meter.SetLevel(inCall ? J.D(mic, "level") ?? 0 : 0);
-            EndCall.Visibility = inCall && mode == "auto" ? Visibility.Visible : Visibility.Collapsed;
+            EndCall.Visibility = inCall && !hd && mode == "auto" ? Visibility.Visible : Visibility.Collapsed;
             Hd.IsOn = J.B(s, "host", "options", "hfp_msbc");
             Hd.IsEnabled = host is not null;
 
             string? codec = J.S(mic, "codec");
-            VoiceCodec.Text = !inCall || codec is null ? "-" : codec == "msbc" ? "mSBC 16 kHz" : "CVSD 8 kHz";
+            VoiceCodec.Text = !inCall || codec is null ? "-" : hd ? "AAC-ELD 64 kHz"
+                : codec == "msbc" ? "mSBC 16 kHz" : "CVSD 8 kHz";
             int ok = J.I(mic, "frames_ok") ?? 0, lost = J.I(mic, "frames_lost") ?? 0;
-            LostFrames.Text = inCall && codec == "msbc" && ok + lost > 0
+            LostFrames.Text = inCall && codec != "cvsd" && ok + lost > 0
                 ? $"{lost} ({100.0 * lost / (ok + lost):0.#} %)"
                 : "-";
             Cable.Text = J.S(mic, "cable") ?? L.T("non trovato", "not found");

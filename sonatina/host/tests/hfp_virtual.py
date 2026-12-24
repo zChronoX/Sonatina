@@ -652,5 +652,6 @@ async def main():
     await scenario(msbc=True, opens_hfp=True, hangup=True)
     await scenario(msbc=True, broken_msbc=True)
 
-asyncio.run(main())
+if __name__ == '__main__':
+    asyncio.run(main())
 print('HFP OK')

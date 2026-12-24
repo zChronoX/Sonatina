@@ -175,57 +175,25 @@ class ScoDump:
             log.warning("SCO dump not written: %r", error)
 
 
-# ----------------------------------------------------------------------------- SCO audio
-class ScoAudio:
-    """Both directions of an open SCO link.
+# ----------------------------------------------------------------------------- microphone
+class MicVoice:
+    """Microphone samples of the headset -> 48 kHz mono -> voice cleaning (RNNoise, automatic
+    level, gate, limiter; 10 ms frames) -> stereo -> mic_sink. Shared by the SCO link and
+    the AirPods stream (1.4.0)."""
 
-    rx: SCO payload -> (mSBC frames ->) 8/16 kHz PCM -> 48 kHz mono -> voice cleaning
-        (1.2.0: RNNoise, automatic level, gate, limiter; 10 ms frames) -> stereo -> mic_sink
-    tx: Windows audio ring (48 kHz stereo) -> volume -> 8/16 kHz mono -> (mSBC ->) SCO,
-        exactly as many bytes as were received (the headset paces the link).
-
-    Clock servo (tx): the headset's SCO clock and the Windows audio clock drift apart, and
-    the call starts with whatever A2DP left in the ring, so without help the ring grew to
-    120 ms during calls (2026-11-20). Once a second the lowest ring level is compared with
-    TX_TARGET_MS (PI control, like the A2DP pump) and the number of Windows samples taken per 10 ms block is changed by up
-    to 0.5 % (a few cents of pitch, inaudible on 8/16 kHz voice). Far above the target
-    (call start) the excess is cut at once.
-
-    Gaps (tx top-up): normally one packet goes out per packet received, which follows the
-    headset clock exactly. Incoming packets are sometimes lost or held back for 50-150 ms
-    (2026-11-20), and then nothing would go out while the headset keeps playing. With the
-    USB lane, when it is about to go idle and nothing has arrived for GAP_S, a packet is
-    made on the spot (paced by the USB frames, the right rate); packets arriving late
-    later are not sent once the lane already holds MAX_BACKLOG of them. A first version
-    that topped up by time over 2 s windows overfilled the lane (370 drops)."""
-
-    TX_BLOCK = 480        # 10 ms of 48 kHz pulled from the Windows ring at a time
-    TX_TARGET_MS = 10     # margin aimed at: lowest Windows ring level left after a read
-    TX_PPM_PER_MS = 100   # servo gain: 10 ms of error -> 0.1 %
-    TX_PPM_PER_MS_S = 3   # integral: learns the steady clock offset (critically damped)
-    TX_MAX_PPM = 5000     # +-0.5 %
-    TX_TRIM_MS = 80       # above this the excess is dropped at once
-    GAP_S = 0.030         # nothing received for this long: the lane asks for packets
-    MAX_BACKLOG = 8       # packets queued in the lane beyond the 8 in flight (24 ms)
     LIMIT = 29000         # microphone ceiling after gain (headsets peak at 30000 raw, 2026-11-20)
-
     VOICE_FRAME = 480     # 10 ms at 48 kHz: the unit of the voice cleaning (RNNoise)
     STRENGTH = {"normal": 0.85, "strong": 1.0}   # share of the noise RNNoise removes
 
-    def __init__(self, lib, codec: str, ring, volume, mic_sink, mic_gain_db: float, send,
-                 lane=None, settings=None) -> None:
+    def __init__(self, lib, rate: int, mic_sink, mic_gain_db: float, settings=None) -> None:
         self.lib = lib
-        self.codec = codec
-        self.ring = ring
-        self.volume = volume
         self.mic_sink = mic_sink
-        self.send = send
-        self.rate = 16000 if codec == "msbc" else 8000
+        self.muted = False                # stem of the AirPods: silence to the apps
         self.gain_q16 = int(65536 * 10 ** (mic_gain_db / 20))
         self.cur_gain = self.gain_q16     # limiter: lowered at once on peaks, back slowly
         self.limited = 0
         self.level = 0.0                  # microphone level 0..1 for the dashboard (decays)
-        self.up = Resampler(lib, self.rate, RATE, 1, 1)
+        self.up = Resampler(lib, rate, RATE, 1, 1)
         self.settings = settings          # mic_denoise / mic_agc / mic_gate / mic_gain_db, read live
         self.mic_gain_db = mic_gain_db
         self.voice = lib.sont_voice_create(float(mic_gain_db)) if hasattr(lib, "sont_voice_create") else None
@@ -235,82 +203,11 @@ class ScoAudio:
         self.agc_db = mic_gain_db
         self.voice_frames = 0
         self.voice_flags = 0
-        self.down = Resampler(lib, RATE, self.rate, 2, 1)
-        self.msbc = lib.sont_msbc_create() if codec == "msbc" else None
-        self.rx_buf = bytearray()
-        self.rx_seq: int | None = None  # mSBC: H2 sequence number expected next (0..3)
-        self.rx_gap_s = 0.0             # silence on the link before the current packet
-        self.frames_missing = 0         # mSBC frames that never arrived (concealed)
-        self.tx_buf = bytearray()       # coded bytes ready for the link
-        self.tx_pcm = bytearray()       # mSBC: 16 kHz samples waiting for a full frame
-        self.rx_packets = 0
-        self.rx_bytes = 0
-        self.rx_bad_status = 0
-        self.frames_ok = 0
-        self.frames_lost = 0
-        self.tx_packets = 0
-        self.tx_peak = 0                # Windows audio sent to the headset (sampled)
-        self.sync_lost = 0
-        self.decode_errors = 0
         self.mic_peak = 0
-        self.frames_empty = 0           # mSBC: stretches of zeros (link not sending yet)
-        self.started = time.monotonic()
         self.closed = False
-        self.dump: ScoDump | None = None
-        self.tx_ppm = 0.0               # servo: speed of the Windows side vs. the headset
-        self.tx_drift = 0.0             # servo integral term (ppm)
-        self.tx_phase = 0.0             # fractional samples carried between blocks
-        self.tx_underruns = getattr(ring, "underruns", 0)
-        self.tx_trims = 0
-        self.tx_servo_at = time.monotonic() + 1.0
-        self.byte_rate = 8000 if codec == "msbc" else 16000   # SCO air rate, both directions
-        self.lane = lane
-        self.last_rx = time.monotonic()
-        self.packet_len = 0             # size of the incoming packets (= the outgoing ones)
-        self.handle = None
-        self.topups = 0                 # packets made by the lane during gaps
-        self.held = 0                   # packets not sent: the lane was already full
-        if lane is not None:
-            lane.on_idle = self._idle_packet
-        self.silent_pulls = 0           # 10 ms blocks of silence: the Windows ring was empty
-        self.win = self._new_window()
 
-    # -- receive ---------------------------------------------------------------
-    def on_packet(self, packet) -> None:
-        if self.closed:
-            return
-        data = bytes(packet.data)
-        now = time.monotonic()
-        if data:
-            self.rx_gap_s = max(self.rx_gap_s, now - self.last_rx)
-        self.rx_packets += 1
-        self.rx_bytes += len(data)
-        if self.dump is not None:
-            self.dump.rx(getattr(packet, "packet_status", 0), data)
-        if getattr(packet, "packet_status", 0):
-            self.rx_bad_status += 1
-        try:
-            self._receive(data, getattr(packet, "packet_status", 0))
-        except Exception as error:   # never let audio errors reach the HCI layer
-            log.debug("sco rx: %r", error)
-        if data:
-            self.last_rx = now
-            self.packet_len = len(data)
-            self.handle = getattr(packet, "connection_handle", None)
-            self.win["rx"] += 1
-            if self.lane is not None and self.lane.backlog() >= self.MAX_BACKLOG:
-                self.held += 1                  # late burst: the gap was already filled
-                self.win["held"] += 1
-            else:
-                self._transmit(len(data), self.handle)
-
-    def _receive(self, data: bytes, status: int) -> None:
-        if self.codec == "msbc":
-            pcm = self._decode_msbc(data)
-        else:
-            pcm = data[: len(data) // 2 * 2]
-        if not pcm:
-            return
+    def feed(self, pcm: bytes) -> None:
+        """Mono int16 at the rate of the link."""
         mono = self.up.process(pcm)
         if not mono:
             return
@@ -320,6 +217,9 @@ class ScoAudio:
             frame = bytes(self.voice_buf[:size])
             del self.voice_buf[:size]
             frame = self._clean(frame) if self.voice is not None else self._gain(frame)
+            if self.muted:
+                self.level = 0.0
+                frame = bytes(size)
             stereo = array.array("h", bytes(len(frame) * 2))
             samples = array.array("h")
             samples.frombytes(frame)
@@ -383,6 +283,137 @@ class ScoAudio:
 
     def lib_has_gain(self) -> bool:
         return hasattr(self.lib, "sont_pcm_gain")
+
+    def voice_summary(self) -> str:
+        flags = self.voice_flags
+        parts = [("rnnoise" if flags & 1 else "no-nr"), (f"agc {self.agc_db:+.0f} dB" if flags & 2
+                                                         else f"gain {self.agc_db:+.0f} dB")]
+        if flags & 4:
+            parts.append("gate")
+        return ",".join(parts)
+
+    def close_voice(self) -> None:
+        self.up.close()
+        if self.voice:
+            self.lib.sont_voice_destroy(self.voice)
+            self.voice = None
+
+
+# ----------------------------------------------------------------------------- SCO audio
+class ScoAudio(MicVoice):
+    """Both directions of an open SCO link.
+
+    rx: SCO payload -> (mSBC frames ->) 8/16 kHz PCM -> 48 kHz mono -> voice cleaning
+        (1.2.0: RNNoise, automatic level, gate, limiter; 10 ms frames) -> stereo -> mic_sink
+    tx: Windows audio ring (48 kHz stereo) -> volume -> 8/16 kHz mono -> (mSBC ->) SCO,
+        exactly as many bytes as were received (the headset paces the link).
+
+    Clock servo (tx): the headset's SCO clock and the Windows audio clock drift apart, and
+    the call starts with whatever A2DP left in the ring, so without help the ring grew to
+    120 ms during calls (2026-11-20). Once a second the lowest ring level is compared with
+    TX_TARGET_MS (PI control, like the A2DP pump) and the number of Windows samples taken per 10 ms block is changed by up
+    to 0.5 % (a few cents of pitch, inaudible on 8/16 kHz voice). Far above the target
+    (call start) the excess is cut at once.
+
+    Gaps (tx top-up): normally one packet goes out per packet received, which follows the
+    headset clock exactly. Incoming packets are sometimes lost or held back for 50-150 ms
+    (2026-11-20), and then nothing would go out while the headset keeps playing. With the
+    USB lane, when it is about to go idle and nothing has arrived for GAP_S, a packet is
+    made on the spot (paced by the USB frames, the right rate); packets arriving late
+    later are not sent once the lane already holds MAX_BACKLOG of them. A first version
+    that topped up by time over 2 s windows overfilled the lane (370 drops)."""
+
+    TX_BLOCK = 480        # 10 ms of 48 kHz pulled from the Windows ring at a time
+    TX_TARGET_MS = 10     # margin aimed at: lowest Windows ring level left after a read
+    TX_PPM_PER_MS = 100   # servo gain: 10 ms of error -> 0.1 %
+    TX_PPM_PER_MS_S = 3   # integral: learns the steady clock offset (critically damped)
+    TX_MAX_PPM = 5000     # +-0.5 %
+    TX_TRIM_MS = 80       # above this the excess is dropped at once
+    GAP_S = 0.030         # nothing received for this long: the lane asks for packets
+    MAX_BACKLOG = 8       # packets queued in the lane beyond the 8 in flight (24 ms)
+
+    def __init__(self, lib, codec: str, ring, volume, mic_sink, mic_gain_db: float, send,
+                 lane=None, settings=None) -> None:
+        self.rate = 16000 if codec == "msbc" else 8000
+        super().__init__(lib, self.rate, mic_sink, mic_gain_db, settings)
+        self.codec = codec
+        self.ring = ring
+        self.volume = volume
+        self.send = send
+        self.down = Resampler(lib, RATE, self.rate, 2, 1)
+        self.msbc = lib.sont_msbc_create() if codec == "msbc" else None
+        self.rx_buf = bytearray()
+        self.rx_seq: int | None = None  # mSBC: H2 sequence number expected next (0..3)
+        self.rx_gap_s = 0.0             # silence on the link before the current packet
+        self.frames_missing = 0         # mSBC frames that never arrived (concealed)
+        self.tx_buf = bytearray()       # coded bytes ready for the link
+        self.tx_pcm = bytearray()       # mSBC: 16 kHz samples waiting for a full frame
+        self.rx_packets = 0
+        self.rx_bytes = 0
+        self.rx_bad_status = 0
+        self.frames_ok = 0
+        self.frames_lost = 0
+        self.tx_packets = 0
+        self.tx_peak = 0                # Windows audio sent to the headset (sampled)
+        self.sync_lost = 0
+        self.decode_errors = 0
+        self.frames_empty = 0           # mSBC: stretches of zeros (link not sending yet)
+        self.started = time.monotonic()
+        self.dump: ScoDump | None = None
+        self.tx_ppm = 0.0               # servo: speed of the Windows side vs. the headset
+        self.tx_drift = 0.0             # servo integral term (ppm)
+        self.tx_phase = 0.0             # fractional samples carried between blocks
+        self.tx_underruns = getattr(ring, "underruns", 0)
+        self.tx_trims = 0
+        self.tx_servo_at = time.monotonic() + 1.0
+        self.byte_rate = 8000 if codec == "msbc" else 16000   # SCO air rate, both directions
+        self.lane = lane
+        self.last_rx = time.monotonic()
+        self.packet_len = 0             # size of the incoming packets (= the outgoing ones)
+        self.handle = None
+        self.topups = 0                 # packets made by the lane during gaps
+        self.held = 0                   # packets not sent: the lane was already full
+        if lane is not None:
+            lane.on_idle = self._idle_packet
+        self.silent_pulls = 0           # 10 ms blocks of silence: the Windows ring was empty
+        self.win = self._new_window()
+
+    # -- receive ---------------------------------------------------------------
+    def on_packet(self, packet) -> None:
+        if self.closed:
+            return
+        data = bytes(packet.data)
+        now = time.monotonic()
+        if data:
+            self.rx_gap_s = max(self.rx_gap_s, now - self.last_rx)
+        self.rx_packets += 1
+        self.rx_bytes += len(data)
+        if self.dump is not None:
+            self.dump.rx(getattr(packet, "packet_status", 0), data)
+        if getattr(packet, "packet_status", 0):
+            self.rx_bad_status += 1
+        try:
+            self._receive(data, getattr(packet, "packet_status", 0))
+        except Exception as error:   # never let audio errors reach the HCI layer
+            log.debug("sco rx: %r", error)
+        if data:
+            self.last_rx = now
+            self.packet_len = len(data)
+            self.handle = getattr(packet, "connection_handle", None)
+            self.win["rx"] += 1
+            if self.lane is not None and self.lane.backlog() >= self.MAX_BACKLOG:
+                self.held += 1                  # late burst: the gap was already filled
+                self.win["held"] += 1
+            else:
+                self._transmit(len(data), self.handle)
+
+    def _receive(self, data: bytes, status: int) -> None:
+        if self.codec == "msbc":
+            pcm = self._decode_msbc(data)
+        else:
+            pcm = data[: len(data) // 2 * 2]
+        if pcm:
+            self.feed(pcm)
 
     def _missing_frames(self, seq: int) -> int:
         """mSBC frames that never arrived before this one: the H2 sequence number says how
@@ -578,25 +609,14 @@ class ScoAudio:
                 + f" silent blocks {self.silent_pulls}"
                 + (f" voice {self.voice_summary()}" if self.voice is not None else ""))
 
-    def voice_summary(self) -> str:
-        flags = self.voice_flags
-        parts = [("rnnoise" if flags & 1 else "no-nr"), (f"agc {self.agc_db:+.0f} dB" if flags & 2
-                                                         else f"gain {self.agc_db:+.0f} dB")]
-        if flags & 4:
-            parts.append("gate")
-        return ",".join(parts)
-
     def close(self) -> None:
         self.closed = True
         if self.lane is not None and self.lane.on_idle == self._idle_packet:
             self.lane.on_idle = None
         if self.dump is not None:
             self.dump.write()
-        self.up.close()
         self.down.close()
-        if self.voice:
-            self.lib.sont_voice_destroy(self.voice)
-            self.voice = None
+        self.close_voice()
         if self.msbc:
             self.lib.sont_msbc_destroy(self.msbc)
             self.msbc = None

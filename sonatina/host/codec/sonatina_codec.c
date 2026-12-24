@@ -4,6 +4,7 @@
 #include "codec_sbc.h"
 #include "codec_ldac.h"
 #include "aacenc_lib.h"   /* Fraunhofer FDK AAC (third_party/fdk-aac) */
+#include "aacdecoder_lib.h"  /* the decoder half: AAC-ELD microphone of the AirPods (1.4.0) */
 #include "freeaptx.h"     /* aptX / aptX HD (third_party/libfreeaptx, LGPL-2.1+) */
 #include "sbc.h"          /* libsbc (Google, Apache-2.0): mSBC for HFP wide-band speech */
 #include "rnnoise.h"      /* RNNoise v0.1.1 (Xiph/Mozilla, BSD-3-Clause): microphone noise reduction */
@@ -21,7 +22,7 @@
 #define SONT_API __attribute__((visibility("default")))
 #endif
 
-SONT_API int sont_codec_version(void) { return 7; }
+SONT_API int sont_codec_version(void) { return 8; }
 
 /* ------------------------------------------------------------------ LDAC */
 
@@ -849,5 +850,234 @@ SONT_API void sont_eq_process(void *h, int16_t *pcm, unsigned frames)
             }
             pcm[2 * n + c] = sont_eq_out(x);
         }
+    }
+}
+
+/* ------------------------------------------------------------------ AAC-ELD decoder (1.4.0) */
+
+/* Raw access units (no transport) described by an AudioSpecificConfig. Mono or stereo out,
+ * int16 interleaved. */
+SONT_API void *sont_eld_create(const uint8_t *asc, unsigned asc_len)
+{
+    UCHAR *conf[1];
+    UINT len[1];
+    HANDLE_AACDECODER d = aacDecoder_Open(TT_MP4_RAW, 1);
+    if (d == NULL) {
+        return NULL;
+    }
+    conf[0] = (UCHAR *)asc;
+    len[0] = asc_len;
+    if (aacDecoder_ConfigRaw(d, conf, len) != AAC_DEC_OK) {
+        aacDecoder_Close(d);
+        return NULL;
+    }
+    /* the voice cleaning has its own limiter; FDK's would only add delay */
+    aacDecoder_SetParam(d, AAC_PCM_LIMITER_ENABLE, 0);
+    return d;
+}
+
+SONT_API void sont_eld_destroy(void *h)
+{
+    if (h) {
+        aacDecoder_Close((HANDLE_AACDECODER)h);
+    }
+}
+
+/* One access unit (au NULL or len 0: a lost frame, concealed). Returns the frames written
+ * to pcm, 0 when the decoder has nothing yet, <0 on error. */
+SONT_API int sont_eld_decode(void *h, const uint8_t *au, unsigned len, int16_t *pcm,
+                             unsigned cap_samples)
+{
+    HANDLE_AACDECODER d = (HANDLE_AACDECODER)h;
+    CStreamInfo *info;
+    UINT flags = 0;
+    if (au != NULL && len > 0) {
+        UCHAR *in[1];
+        UINT size[1], valid = len;
+        in[0] = (UCHAR *)au;
+        size[0] = len;
+        if (aacDecoder_Fill(d, in, size, &valid) != AAC_DEC_OK) {
+            return -1;
+        }
+    } else {
+        flags = AACDEC_CONCEAL;
+    }
+    if (aacDecoder_DecodeFrame(d, (INT_PCM *)pcm, (INT)cap_samples, flags) != AAC_DEC_OK) {
+        return -2;
+    }
+    info = aacDecoder_GetStreamInfo(d);
+    return info ? info->frameSize : -3;
+}
+
+/* ------------------------------------------------------------------ spatial audio (1.4.0) */
+
+/* Two virtual loudspeakers in a small room, heard through a spherical head (Woodworth
+ * delay between the ears, Brown-Duda head shadow) and turned against the head when its yaw
+ * is known. A model, not a measured HRTF: nothing to license, a few parameters. In place,
+ * int16 stereo.
+ *
+ * azimuth: 0 = ahead, positive = right. yaw: of the head, positive = turned left. */
+#define SP_LINE 4096                  /* 85 ms at 48 kHz, power of two */
+#define SP_TAPS 16
+#define SP_PHASES 128
+#define SP_SOURCES 8
+#define SP_HEAD_M 0.0875
+#define SP_SOUND 343.0
+
+typedef struct {
+    float delay, gain, alpha;          /* smoothed */
+    float t_delay, t_gain, t_alpha;    /* targets */
+    float x1, y1;                      /* shadow filter */
+} SontSpPath;
+
+typedef struct {
+    float rate, yaw, room, smooth;
+    float b_k, b_b, b_a1;              /* shadow filter constants */
+    unsigned pos;
+    float line[2][SP_LINE];
+    float sinc[SP_PHASES + 1][SP_TAPS];
+    SontSpPath path[SP_SOURCES][2];
+    float sh_b0, sh_b1, sh_a1, sh_x[2], sh_y[2];   /* tone correction (first-order shelf) */
+} SontSp;
+
+/* input channel, azimuth, extra delay (ms), gain (room sources are scaled by `room`) */
+static const struct { int ch; float az, ms, gain; } SP_SRC[SP_SOURCES] = {
+    {0, -30.f, 0.f, 1.f}, {1, 30.f, 0.f, 1.f},
+    {0, -72.f, 7.3f, 0.36f}, {1, 72.f, 7.9f, 0.36f},
+    {0, 64.f, 13.1f, 0.26f}, {1, -64.f, 14.3f, 0.26f},
+    {0, -152.f, 21.7f, 0.22f}, {1, 152.f, 23.3f, 0.22f}};
+
+static void sont_sp_targets(SontSp *s)
+{
+    int i, e;
+    for (i = 0; i < SP_SOURCES; i++) {
+        double az = SP_SRC[i].az * M_PI / 180.0 + s->yaw;
+        double rear;
+        az = atan2(sin(az), cos(az));
+        rear = fabs(az) > M_PI / 2 ? (fabs(az) - M_PI / 2) / (M_PI / 2) : 0.0;
+        for (e = 0; e < 2; e++) {
+            SontSpPath *p = &s->path[i][e];
+            /* angle between the source and the axis of this ear (0 = straight at it) */
+            double side = e == 0 ? -1.0 : 1.0;
+            double inc = acos(fmax(-1.0, fmin(1.0, side * sin(az))));
+            double d = inc < M_PI / 2 ? -cos(inc) : inc - M_PI / 2;       /* Woodworth, in head radii */
+            double alpha = 1.05 + 0.95 * cos(inc * 180.0 / 150.0);
+            /* pinna: sounds from behind lose some treble (the front/back cue) */
+            alpha *= 1.0 - 0.45 * rear;
+            p->t_delay = (float)((SP_TAPS / 2) + SP_SRC[i].ms * 0.001 * s->rate
+                                 + (1.0 + d) * SP_HEAD_M / SP_SOUND * s->rate);
+            p->t_alpha = (float)alpha;
+            p->t_gain = SP_SRC[i].gain * (i < 2 ? 1.0f : s->room);
+        }
+    }
+}
+
+SONT_API void *sont_sp_create(unsigned rate)
+{
+    SontSp *s = (SontSp *)calloc(1, sizeof(SontSp));
+    double beta, K, w0, g;
+    int i, j, e;
+    if (!s) {
+        return NULL;
+    }
+    s->rate = (float)rate;
+    s->room = 0.6f;
+    s->smooth = (float)(1.0 - exp(-1.0 / (0.015 * rate)));      /* 15 ms */
+    beta = 2.0 * SP_SOUND / SP_HEAD_M;
+    K = 2.0 * rate;
+    s->b_k = (float)(K / (K + beta));
+    s->b_b = (float)(beta / (K + beta));
+    s->b_a1 = (float)((beta - K) / (K + beta));
+    for (i = 0; i <= SP_PHASES; i++) {
+        double frac = (double)i / SP_PHASES, sum = 0.0;
+        for (j = 0; j < SP_TAPS; j++) {
+            double x = j - (SP_TAPS / 2 - 1) - frac;
+            double w = 0.5 + 0.5 * cos(M_PI * x / (SP_TAPS / 2));
+            double v = fabs(x) >= SP_TAPS / 2 ? 0.0
+                       : (fabs(x) < 1e-9 ? 1.0 : sin(M_PI * x) / (M_PI * x)) * w;
+            s->sinc[i][j] = (float)v;
+            sum += v;
+        }
+        for (j = 0; j < SP_TAPS; j++) {
+            s->sinc[i][j] = (float)(s->sinc[i][j] / sum);
+        }
+    }
+    /* what both speakers share adds up in the bass and not in the treble: +4 dB from 1 kHz */
+    w0 = tan(M_PI * 1000.0 / rate);
+    g = pow(10.0, 4.0 / 20.0);
+    s->sh_b0 = (float)((g + w0) / (1.0 + w0));
+    s->sh_b1 = (float)((w0 - g) / (1.0 + w0));
+    s->sh_a1 = (float)((w0 - 1.0) / (1.0 + w0));
+    sont_sp_targets(s);
+    for (i = 0; i < SP_SOURCES; i++) {
+        for (e = 0; e < 2; e++) {
+            SontSpPath *p = &s->path[i][e];
+            p->delay = p->t_delay;
+            p->alpha = p->t_alpha;
+            p->gain = p->t_gain;
+        }
+    }
+    return s;
+}
+
+SONT_API void sont_sp_destroy(void *h) { free(h); }
+
+/* yaw of the head in radians (0 = facing the speakers, positive = turned left), room 0..1 */
+SONT_API void sont_sp_set(void *h, float yaw, float room)
+{
+    SontSp *s = (SontSp *)h;
+    if (!(yaw > -100.0f && yaw < 100.0f)) {      /* NaN too */
+        yaw = 0.0f;
+    }
+    s->yaw = yaw;
+    s->room = room < 0.0f ? 0.0f : (room > 1.0f ? 1.0f : room);
+    sont_sp_targets(s);
+}
+
+SONT_API void sont_sp_process(void *h, int16_t *pcm, unsigned frames)
+{
+    SontSp *s = (SontSp *)h;
+    unsigned n;
+    int i, e, j;
+    for (n = 0; n < frames; n++) {
+        float ear[2] = {0.0f, 0.0f};
+        s->line[0][s->pos] = pcm[2 * n];
+        s->line[1][s->pos] = pcm[2 * n + 1];
+        for (i = 0; i < SP_SOURCES; i++) {
+            const float *line = s->line[SP_SRC[i].ch];
+            for (e = 0; e < 2; e++) {
+                SontSpPath *p = &s->path[i][e];
+                float ph, mix, x = 0.0f, y;
+                int whole, k;
+                const float *c0, *c1;
+                unsigned at;
+                p->delay += (p->t_delay - p->delay) * s->smooth;
+                p->alpha += (p->t_alpha - p->alpha) * s->smooth;
+                p->gain += (p->t_gain - p->gain) * s->smooth;
+                whole = (int)p->delay;
+                ph = (p->delay - whole) * SP_PHASES;
+                k = (int)ph;
+                mix = ph - k;
+                c0 = s->sinc[k];
+                c1 = s->sinc[k + 1];
+                at = s->pos - (unsigned)whole + (SP_TAPS / 2 - 1);
+                for (j = 0; j < SP_TAPS; j++) {
+                    x += line[(at - (unsigned)j) & (SP_LINE - 1)] * (c0[j] + (c1[j] - c0[j]) * mix);
+                }
+                y = (p->alpha * s->b_k + s->b_b) * x + (s->b_b - p->alpha * s->b_k) * p->x1
+                    - s->b_a1 * p->y1;
+                p->x1 = x;
+                p->y1 = y;
+                ear[e] += y * p->gain;
+            }
+        }
+        for (e = 0; e < 2; e++) {
+            float x = ear[e] * 0.42f;     /* -1.5 dB: headroom */
+            float y = s->sh_b0 * x + s->sh_b1 * s->sh_x[e] - s->sh_a1 * s->sh_y[e];
+            s->sh_x[e] = x;
+            s->sh_y[e] = y;
+            pcm[2 * n + e] = sont_eq_out(y);
+        }
+        s->pos = (s->pos + 1) & (SP_LINE - 1);
     }
 }

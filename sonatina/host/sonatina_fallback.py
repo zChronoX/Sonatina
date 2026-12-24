@@ -35,14 +35,27 @@ class CodecFallback:
         self.since = 0.0
         self.override: tuple[str, str] | None = None    # (address, codec) for this connection
         self.done_for: int | None = None                 # connection handle already moved
+        self.held_until = 0.0            # the disconnection about to come is ours: keep the override
+        self.announce: tuple[str, str] | None = None     # (from, to) to tell once it really plays
 
     def reset(self) -> None:
-        """Disconnected: the next connection starts from the preferred codec."""
-        self.override = None
+        """Disconnected: the next connection starts from the preferred codec, unless we
+        disconnected on purpose to change it (2026-12-20 and 23: the override was lost here,
+        and the headphones came back in aptX)."""
+        if self.clock() < self.held_until:
+            self.held_until = 0.0
+        else:
+            self.override = None
+            self.announce = None
         self.done_for = None
         self.samples.clear()
         self.last_dropped = None
         self.pump = None
+
+    def hold(self, seconds: float = 90.0) -> None:
+        """The codec change did not work on the running link and we are reconnecting."""
+        if self.override is not None:
+            self.held_until = self.clock() + seconds
 
     def codec_for(self, address: str) -> str | None:
         if self.override and self.override[0] == address:
@@ -77,6 +90,8 @@ class CodecFallback:
             self.samples.clear()
             self.last_dropped = None
             return
+        if self.announce is not None and host.codec_in_use == self.announce[1]:
+            self._tell(*self.announce)
         if pump is not self.pump:                    # a new stream (codec change, resume)
             self.pump, self.since = pump, now
             self.samples.clear()
@@ -101,19 +116,26 @@ class CodecFallback:
             log.info("codec fallback: %.1f s of %s lost in %.0f s, no lighter codec on this headset",
                      lost_s, CODEC_NAMES.get(codec, codec), WINDOW_S)
             return
-        name = host.headset_name(host.peer)
         log.warning("codec fallback: %.1f s of %s lost in %.0f s: %s for this connection",
                     lost_s, CODEC_NAMES[codec], WINDOW_S, CODEC_NAMES[target])
         self.override = (host.peer, target)
-        if await host.switch_codec():
-            if host.on_notice is not None:
-                host.on_notice(tr(
-                    f"{name}: l'audio in {CODEC_NAMES[codec]} si interrompeva, passo a {CODEC_NAMES[target]} "
-                    "(si adatta alla radio). Alla prossima connessione si riprova.",
-                    f"{name}: {CODEC_NAMES[codec]} kept breaking up, switching to {CODEC_NAMES[target]} "
-                    "(it adapts to the radio). The next connection tries again."))
-        else:
-            self.override = None
+        self.announce = (codec, target)
+        if not await host.switch_codec():
+            self.override = self.announce = None
+        elif host.codec_in_use == target and host.state == "streaming":
+            self._tell(codec, target)
+
+    def _tell(self, codec: str, target: str) -> None:
+        """Only when the new codec is really playing."""
+        self.announce = None
+        host = self.host
+        name = host.headset_name(host.peer)
+        if host.on_notice is not None:
+            host.on_notice(tr(
+                f"{name}: l'audio in {CODEC_NAMES[codec]} si interrompeva, ora uso {CODEC_NAMES[target]} "
+                "(si adatta alla radio). Alla prossima connessione si riprova.",
+                f"{name}: {CODEC_NAMES[codec]} kept breaking up, now using {CODEC_NAMES[target]} "
+                "(it adapts to the radio). The next connection tries again."))
 
     def snapshot(self) -> dict | None:
         if not self.override:

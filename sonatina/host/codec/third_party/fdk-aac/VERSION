@@ -1,1 +1,1 @@
-fdk-aac v2.0.3 (https://github.com/mstorsjo/fdk-aac, tag v2.0.3), encoder sources only.
+fdk-aac v2.0.3 (https://github.com/mstorsjo/fdk-aac, tag v2.0.3), encoder and decoder sources (decoder since 1.4.0: AAC-ELD microphone of the AirPods), without the arm and mips variants.

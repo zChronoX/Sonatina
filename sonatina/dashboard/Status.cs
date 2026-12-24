@@ -22,7 +22,49 @@ public static class Status
         return preferred;
     }
 
-    public static bool InCall(JsonObject s) => J.B(s, "host", "mic", "in_call");
+    /// <summary>An app is getting the headphones' microphone, in either way.</summary>
+    public static bool MicLive(JsonObject s) => J.B(s, "host", "mic", "in_call");
+
+    /// <summary>The AirPods microphone next to the music (1.4.0): not a phone-quality call.</summary>
+    public static bool HdMic(JsonObject s) => MicLive(s) && J.S(s, "host", "mic", "codec") == "eld";
+
+    /// <summary>Hands-free call: the music is in phone quality.</summary>
+    public static bool InCall(JsonObject s) => MicLive(s) && !HdMic(s);
+
+    /// <summary>Key, name and icon of the listening modes, in the order of the iPhone.</summary>
+    public static readonly (string Key, string Label, string Glyph)[] AirPodsModes =
+    [
+        ("off", L.T("Spenta", "Off"), "\uE7E8"),
+        ("anc", L.T("Cancellazione", "Cancellation"), "\uE7F6"),
+        ("adaptive", L.T("Adattiva", "Adaptive"), "\uE9E9"),
+        ("transparency", L.T("Trasparenza", "Transparency"), "\uE7B3"),
+    ];
+
+    /// <summary>The AirPods for the page: the connected ones, else the preferred, else any paired.</summary>
+    public static JsonNode? AirPodsHeadset(JsonObject s)
+    {
+        JsonNode? best = null;
+        foreach (var h in J.A(s, "host", "headsets"))
+        {
+            if (!J.B(h, "apple") || !J.B(h, "paired"))
+                continue;
+            if (J.B(h, "connected"))
+                return h;
+            if (best is null || J.B(h, "preferred"))
+                best = h;
+        }
+        return best;
+    }
+
+    /// <summary>"S 90 % · D 80 % · custodia 55 %", null when the AirPods did not say.</summary>
+    public static string? AirPodsBattery(JsonNode? pods)
+    {
+        var parts = new List<string>();
+        foreach (var (key, label) in new[] { ("left", L.T("S", "L")), ("right", L.T("D", "R")), ("case", L.T("custodia", "case")) })
+            if (J.I(pods, "battery", key, "percent") is int percent)
+                parts.Add($"{label} {percent} %");
+        return parts.Count == 0 ? null : string.Join(" · ", parts);
+    }
 
     public static string Apps(JsonObject s) => string.Join(", ", J.Strings(s, "host", "mic", "apps")
         .Select(a => a.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? a[..^4] : a)
@@ -108,6 +150,14 @@ public static class Status
             return (L.T("Microfono virtuale non trovato", "Virtual microphone not found"),
                     L.T("Installa Hi-Fi Cable (gratuito, VB-Audio) e riavvia Sonatina.",
                         "Install Hi-Fi Cable (free, VB-Audio) and restart Sonatina."));
+        if (HdMic(s))
+        {
+            string apps = Apps(s);
+            string who = apps.Length > 0 ? L.T($"{apps} sta usando", $"{apps} is using") : L.T("Un’app sta usando", "An app is using");
+            return (J.B(mic, "muted") ? L.T("Silenziato", "Muted") : L.T("In uso", "In use"),
+                    who + L.T(" il microfono delle AirPods in alta qualità. La musica continua.",
+                              " the AirPods microphone in high quality. The music goes on."));
+        }
         if (J.B(mic, "in_call"))
         {
             string apps = Apps(s);

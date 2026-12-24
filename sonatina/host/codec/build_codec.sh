@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds sonatina_codec.dll (Windows x64, mingw-w64) and/or sonatina_codec.so (Linux, tests)
 # from the codec sources in src/ (SBC, LDAC wrappers, once part of the kernel driver), libsbc and
-# libldac (AOSP), the vendored FDK AAC encoder, libfreeaptx and RNNoise (third_party/).
+# libldac (AOSP), the vendored FDK AAC encoder and decoder, libfreeaptx and RNNoise (third_party/).
 # Run from this directory.
 #   sh build_codec.sh          # both
 #   sh build_codec.sh so       # Linux only (CI tests)

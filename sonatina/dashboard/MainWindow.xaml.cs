@@ -19,6 +19,7 @@ public sealed partial class MainWindow : Window
     {
         ["home"] = typeof(HomePage),
         ["headsets"] = typeof(HeadsetsPage),
+        ["airpods"] = typeof(AirPodsPage),
         ["quality"] = typeof(QualityPage),
         ["mic"] = typeof(MicPage),
         ["diagnostics"] = typeof(DiagnosticsPage),
@@ -130,6 +131,8 @@ public sealed partial class MainWindow : Window
     {
         Last = status;
         OfflineBar.IsOpen = false;
+        if (Status.Host(status) is not null)
+            AirPodsItem.Visibility = Status.AirPodsHeadset(status) is null ? Visibility.Collapsed : Visibility.Visible;
         CheckFirstRun(status);
         if (ContentFrame.Content is IStatusView view)
         {

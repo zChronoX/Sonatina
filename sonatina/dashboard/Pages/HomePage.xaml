@@ -68,6 +68,19 @@
                         <Button Grid.Column="2" VerticalAlignment="Center" Click="Change_Click"
                                 Content="{l:Tr It='Cambia cuffie', En='Change headphones'}" />
                     </Grid>
+                    <!-- AirPods (1.4.0) -->
+                    <Grid x:Name="PodsPanel" ColumnSpacing="16" Visibility="Collapsed">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Spacing="6">
+                            <l:Segmented x:Name="PodsMode" />
+                            <TextBlock x:Name="PodsEars" Style="{StaticResource Hint}" />
+                        </StackPanel>
+                        <HyperlinkButton Grid.Column="1" VerticalAlignment="Top" Click="Pods_Click"
+                                         Content="{l:Tr It='Tutti i comandi', En='All controls'}" />
+                    </Grid>
                     <StackPanel Spacing="2">
                         <Grid ColumnSpacing="16">
                             <Grid.ColumnDefinitions>

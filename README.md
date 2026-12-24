@@ -33,6 +33,9 @@ Windows apps ──► VB-CABLE (virtual output) ──► Sonatina ──► LD
   Sonatina switches the headphones to call mode by itself and back to music afterwards.
 - **Automatic Windows output**: headphones on, Windows plays to Sonatina; headphones off, it
   switches to the output you choose (speakers, monitor...) and pauses the music, like a phone.
+- **AirPods** as on an iPhone: battery of each AirPod and of the case, listening modes, pause when
+  you take one out, conversation awareness, stem actions, rename; optional (experimental) spatial
+  audio that follows the head and high-quality microphone while the music plays.
 - Shows the **radio signal** and keeps Bluetooth away from the channels of nearby 2.4 GHz Wi-Fi
   (AFH), the usual cause of choppy sound.
 - Runs in the notification area and starts with Windows; a Windows 11 style window shows the
@@ -77,6 +80,7 @@ Click the tray icon (or start Sonatina again from the Start menu) to open the **
 |---|---|
 | Home | headphones, state, codec and estimated delay, volume, microphone mode and level, options, codec chain, link health |
 | Headphones | paired headphones (use these / forget), pair new ones |
+| AirPods | everything above, when AirPods are paired |
 | Audio quality | preferred codec per headphones (unsupported ones greyed out), LDAC quality, adaptive LDAC, low latency |
 | Microphone | Automatic / Always on / Off, HD voice, level, voice codec, lost frames, apps using it |
 | Diagnostics | buffer, clock drift, dropouts, packets; restart connection, open the log, copy the full status |

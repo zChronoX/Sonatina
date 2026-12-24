@@ -13,12 +13,15 @@ public sealed partial class HomePage : Page, IStatusView
     private readonly DispatcherQueueTimer _volumeTimer;
     private string _chips = "";
     private string _outputs = "";
+    private string _podsModes = "";
     private readonly List<string> _fallbackIds = new();
 
     public HomePage()
     {
         InitializeComponent();
         Mode.Picked += mode => _ = Commands.SetMicMode(mode);
+        PodsMode.Picked += mode =>
+            _ = Ui.Run("airpods_set", new JsonObject { ["name"] = "mode", ["value"] = mode });
         _volumeTimer = DispatcherQueue.GetForCurrentThread().CreateTimer();
         _volumeTimer.Interval = TimeSpan.FromMilliseconds(120);
         _volumeTimer.IsRepeating = false;
@@ -64,7 +67,8 @@ public sealed partial class HomePage : Page, IStatusView
             HeadsetName.Text = J.S(headset, "name") ?? (host is null ? "Sonatina" : L.T("Nessuna cuffia", "No headphones"));
             var (stateText, kind) = Status.State(s);
             StatePill.Set(stateText, kind);
-            string? battery = Status.Battery(headset, J.B(headset, "connected"));
+            string? battery = Status.AirPodsBattery(J.At(s, "host", "airpods"))
+                              ?? Status.Battery(headset, J.B(headset, "connected"));
             BatteryText.Text = battery ?? "";
             BatteryText.Visibility = battery is null ? Visibility.Collapsed : Visibility.Visible;
             if (J.I(headset, "battery") is int low && low <= 15 && J.B(headset, "connected"))
@@ -84,6 +88,7 @@ public sealed partial class HomePage : Page, IStatusView
             Bar3.Fill = bars >= 3 ? on : off;
             Bar4.Fill = bars >= 4 ? on : off;
 
+            UpdateAirPods(s);
             UpdateOutput(s);
             UpdateNotices(s);
 
@@ -100,7 +105,7 @@ public sealed partial class HomePage : Page, IStatusView
             MicTitle.Text = micTitle;
             MicText.Text = micText;
             MeterHint.Text = Status.MeterHint(s);
-            Meter.SetLevel(inCall ? J.D(s, "host", "mic", "level") ?? 0 : 0);
+            Meter.SetLevel(Status.MicLive(s) ? J.D(s, "host", "mic", "level") ?? 0 : 0);
             Hd.IsOn = J.B(s, "host", "options", "hfp_msbc");
             Hd.IsEnabled = host is not null;
 
@@ -125,6 +130,34 @@ public sealed partial class HomePage : Page, IStatusView
             _updating = false;
         }
     }
+
+    /// <summary>Listening mode and ears in the headphones card, while the AirPods answer.</summary>
+    private void UpdateAirPods(JsonObject s)
+    {
+        var pods = J.At(s, "host", "airpods");
+        var modes = J.Strings(pods, "modes").ToList();
+        bool shown = J.S(pods, "status") == "ready" && modes.Count > 0;
+        PodsPanel.Visibility = shown ? Visibility.Visible : Visibility.Collapsed;
+        if (!shown)
+            return;
+        string key = string.Join(",", modes);
+        if (key != _podsModes)
+        {
+            _podsModes = key;
+            PodsMode.SetOptions(Status.AirPodsModes.Where(m => modes.Contains(m.Key)).Select(m => (m.Key, m.Label)));
+        }
+        PodsMode.Set(J.S(pods, "mode") ?? "");
+        int worn = new[] { "left", "right" }.Count(side => J.S(pods, "ear", side) == "in");
+        PodsEars.Text = J.S(pods, "ear", "left") is null ? "" : worn switch
+        {
+            2 => L.T("Tutte e due nelle orecchie", "Both in your ears"),
+            1 => J.S(pods, "ear", "left") == "in" ? L.T("Solo la sinistra nell’orecchio", "Only the left one in your ear")
+                                                  : L.T("Solo la destra nell’orecchio", "Only the right one in your ear"),
+            _ => L.T("Nessuna nelle orecchie", "None in your ears"),
+        };
+    }
+
+    private void Pods_Click(object sender, RoutedEventArgs e) => App.Shell?.Go("airpods");
 
     /// <summary>The "Windows output" card and the banner shown while the headphones are off.</summary>
     private void UpdateOutput(JsonObject s)

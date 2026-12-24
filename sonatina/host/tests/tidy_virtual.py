@@ -62,6 +62,15 @@ def main():
                      E('c4', 'CABLE Output (VB-Audio Virtual Cable)', 'capture')] + PC[7:10]
     got = by(t.make_plan(both, [], loopback=False))
     assert ('hide', 'r6', '') in got and ('hide', 'c4', '') in got and ('hide', 'c2', '') not in got, got
+    # 24/12: the driver installed twice, both copies present: one goes, a working one stays
+    twice = [dict(NODES[0], Present=True, Status='OK'), dict(NODES[1], Status='Error'), dict(NODES[2], Status='OK')]
+    assert [a.target for a in t.make_plan([], twice, True).actions] == ['ROOT\\MEDIA\\0001']
+    twice[1]['Status'] = 'OK'
+    assert [a.target for a in t.make_plan([], twice, True).actions] == ['ROOT\\MEDIA\\0001'], 'the first one stays'
+    # and what we had hidden of the copy that stays comes back
+    left = [E('r6', 'Sonatina Audio (VB-Audio Virtual Cable)', 'render', D), E('r7', PC[6].name, 'render', D),
+            E('c4', PC[10].name, 'capture', D)]
+    assert by(t.make_plan(left, [], True)) == {('show', 'r6', '')}
     line = t.inventory_line(PC, NODES)
     assert 'r:Altoparlanti (2- VB-Audio Virtual Cable)=on' in line and 'ROOT\\MEDIA\\0000=ghost' in line
     print('TIDY OK')

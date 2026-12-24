@@ -16,6 +16,7 @@ import sys
 import threading
 import time
 
+import sonatina_airpods
 import sonatina_diag
 import sonatina_host as sh
 import sonatina_ipc
@@ -41,7 +42,8 @@ RETRY_S = 5.0
 OPTION_NAMES = ("absolute_volume", "low_latency", "media_keys", "hfp_msbc", "ldac_adaptive",
                 "auto_output", "pause_on_disconnect", "wifi_avoid", "hfp_battery", "mic_agc", "mic_gate",
                 "codec_switch_live", "bt_conflict_check", "cable_rename_hint", "setup_done",
-                "capture_loopback", "codec_fallback")
+                "capture_loopback", "codec_fallback", "airpods_controls", "airpods_ear_pause",
+                "airpods_duck", "airpods_hires_mic", "airpods_spatial_invert")
 NO_HOST_LEAVE_S = 10.0   # adapter gone this long: Windows back to the real output
 STARTUP_LINK = "Sonatina.lnk"
 
@@ -181,6 +183,7 @@ class TrayApp:
     def _on_host(self, host: sh.SonatinaHost) -> None:
         host.on_change = lambda settings: sh.save_settings(settings, sh.SETTINGS_PATH)
         host.on_notice = self.notify
+        host.airpods.on_window = self.open_dashboard
         self.host = host
         self._warned_missing = False   # the adapter is back
 
@@ -334,6 +337,8 @@ class TrayApp:
         elif name == "set_volume":
             percent = max(0, min(100, int(args.get("percent", 0))))
             host.volume.set_scalar(percent / 100)
+        elif name == "airpods_set":             # 1.4.0: name + value, see SonatinaHost.airpods_set
+            await self._on_host_loop(host.airpods_set(str(args.get("name")), args.get("value")))
         elif name == "end_call":
             async def end():
                 if host.hfp.in_call:
@@ -419,8 +424,9 @@ class TrayApp:
                 self.on_search()
             self._watch_no_host()
             key, text = self.status()
-            if self.icon is not None and (key, text) != last:
-                last = (key, text)
+            pods = self.airpods_line()
+            if self.icon is not None and (key, text, pods) != last:
+                last = (key, text, pods)
                 self.icon.icon = make_icon(COLORS[key])
                 self.icon.title = text[:127]
                 self._refresh_menu()
@@ -601,6 +607,44 @@ class TrayApp:
     def _option_checked(self, name: str):
         return lambda _item: self.host is not None and bool(getattr(self.host.s, name, False))
 
+    # -- AirPods (1.4.0) --------------------------------------------------------
+    def _airpods(self):
+        """The connected AirPods, or None."""
+        host = self.host
+        return host.airpods if host is not None and host.airpods.ready else None
+
+    def airpods_line(self) -> str:
+        pods = self._airpods()
+        return "" if pods is None else f"{pods.tray_battery()} {pods.mode}"
+
+    def _airpods_mode_action(self, mode: str):
+        def action(*_args):
+            if self._airpods() is not None and self.host is not None:
+                self.run_coro(self.host.airpods_set("mode", mode))
+        return action
+
+    def _airpods_mode_checked(self, mode: str):
+        def checked(_item):
+            pods = self._airpods()
+            return pods is not None and pods.mode == mode
+        return checked
+
+    def airpods_menu(self):
+        import pystray
+
+        pods = self._airpods()
+        if pods is None:
+            yield pystray.MenuItem(tr("AirPods non collegate", "AirPods not connected"), None, enabled=False)
+            return
+        if pods.battery:
+            yield pystray.MenuItem(pods.tray_battery(), None, enabled=False)
+            yield pystray.Menu.SEPARATOR
+        for mode in pods.modes():
+            yield pystray.MenuItem(sonatina_airpods.mode_name(mode), self._airpods_mode_action(mode),
+                                   checked=self._airpods_mode_checked(mode), radio=True)
+        yield pystray.Menu.SEPARATOR
+        yield pystray.MenuItem(tr("Tutti i comandi...", "All controls..."), self.open_dashboard)
+
     # -- headset microphone ---------------------------------------------------
     def _hfp_mode_action(self, mode: str):
         def action(*_args):
@@ -702,6 +746,8 @@ class TrayApp:
             pystray.MenuItem(tr("Apri Sonatina", "Open Sonatina"), self.open_dashboard, default=True),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem(tr("Cuffie", "Headphones"), pystray.Menu(self.headsets_menu)),
+            pystray.MenuItem("AirPods", pystray.Menu(self.airpods_menu),
+                             visible=lambda _item: self._airpods() is not None),   # type: ignore[arg-type]
             pystray.MenuItem(tr("Qualita' audio", "Audio quality"), pystray.Menu(self.codec_menu)),
             pystray.MenuItem(tr("Microfono delle cuffie", "Headphone microphone"), pystray.Menu(self.mic_menu)),
             pystray.MenuItem(tr("Uscita automatica di Windows", "Automatic Windows output"),
@@ -745,6 +791,10 @@ def main() -> None:
             plan = sonatina_tidy.current_plan(loopback="--loopback" in sys.argv)
             log.info("tidy: %d thing(s) to do", len(plan.actions))
             done = sonatina_tidy.apply(plan)
+            if any(a.kind == "remove" and not err for a, err in done):    # what is left: names, visibility
+                time.sleep(3.0)
+                done += sonatina_tidy.apply(sonatina_tidy.current_plan(loopback="--loopback" in sys.argv,
+                                                                       with_devices=False))
         except Exception as error:
             log.error("cannot tidy the audio devices: %r", error)
             sys.exit(1)

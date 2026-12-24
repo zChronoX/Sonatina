@@ -1,0 +1,292 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Page
+    x:Class="SonatinaDashboard.Pages.AirPodsPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:l="using:SonatinaDashboard"
+    NavigationCacheMode="Required">
+    <ScrollViewer>
+        <StackPanel Spacing="16" Padding="24,8,24,32">
+            <StackPanel Spacing="4" Padding="0,8,0,4">
+                <TextBlock x:Name="PageName" Style="{StaticResource PageTitle}" Text="AirPods" />
+                <TextBlock x:Name="SubTitle" Style="{StaticResource Secondary}" />
+            </StackPanel>
+
+            <InfoBar x:Name="StateBar" IsClosable="False" Severity="Informational" />
+
+            <!-- everything the AirPods sent a value for; hidden while they are away -->
+            <StackPanel x:Name="Live" Spacing="16">
+                <Border Style="{StaticResource Card}">
+                    <l:WrapPanel Spacing="24">
+                        <StackPanel x:Name="LeftBox" Orientation="Horizontal" Spacing="16" MinWidth="210">
+                            <Grid Width="64" Height="64">
+                                <ProgressRing x:Name="LeftRing" Width="64" Height="64" IsIndeterminate="False" Maximum="100"
+                                              Background="{ThemeResource ControlStrongFillColorDisabledBrush}" />
+                                <TextBlock HorizontalAlignment="Center" VerticalAlignment="Center" Style="{StaticResource BodyStrongTextBlockStyle}"
+                                           Text="{l:Tr It='S', En='L'}" />
+                            </Grid>
+                            <StackPanel VerticalAlignment="Center">
+                                <TextBlock x:Name="LeftLevel" Style="{StaticResource MetricValue}" />
+                                <TextBlock Text="{l:Tr It='AirPod sinistro', En='Left AirPod'}" />
+                                <TextBlock x:Name="LeftState" Style="{StaticResource Hint}" />
+                            </StackPanel>
+                        </StackPanel>
+                        <StackPanel x:Name="RightBox" Orientation="Horizontal" Spacing="16" MinWidth="210">
+                            <Grid Width="64" Height="64">
+                                <ProgressRing x:Name="RightRing" Width="64" Height="64" IsIndeterminate="False" Maximum="100"
+                                              Background="{ThemeResource ControlStrongFillColorDisabledBrush}" />
+                                <TextBlock HorizontalAlignment="Center" VerticalAlignment="Center" Style="{StaticResource BodyStrongTextBlockStyle}"
+                                           Text="{l:Tr It='D', En='R'}" />
+                            </Grid>
+                            <StackPanel VerticalAlignment="Center">
+                                <TextBlock x:Name="RightLevel" Style="{StaticResource MetricValue}" />
+                                <TextBlock Text="{l:Tr It='AirPod destro', En='Right AirPod'}" />
+                                <TextBlock x:Name="RightState" Style="{StaticResource Hint}" />
+                            </StackPanel>
+                        </StackPanel>
+                        <StackPanel x:Name="CaseBox" Orientation="Horizontal" Spacing="16" MinWidth="210">
+                            <Grid Width="64" Height="64">
+                                <ProgressRing x:Name="CaseRing" Width="64" Height="64" IsIndeterminate="False" Maximum="100"
+                                              Background="{ThemeResource ControlStrongFillColorDisabledBrush}" />
+                                <TextBlock HorizontalAlignment="Center" VerticalAlignment="Center" Style="{StaticResource BodyStrongTextBlockStyle}"
+                                           Text="{l:Tr It='C', En='C'}" />
+                            </Grid>
+                            <StackPanel VerticalAlignment="Center">
+                                <TextBlock x:Name="CaseLevel" Style="{StaticResource MetricValue}" />
+                                <TextBlock Text="{l:Tr It='Custodia', En='Case'}" />
+                                <TextBlock x:Name="CaseState" Style="{StaticResource Hint}" />
+                            </StackPanel>
+                        </StackPanel>
+                    </l:WrapPanel>
+                </Border>
+
+                <Border Style="{StaticResource Card}">
+                <StackPanel Spacing="4">
+                    <TextBlock Style="{StaticResource CardTitle}" Margin="0,0,0,8" Text="{l:Tr It='Modalità di ascolto', En='Listening mode'}" />
+                    <Grid x:Name="ModeRow" ColumnSpacing="8" />
+                    <TextBlock x:Name="ModeHint" Style="{StaticResource Secondary}" Margin="0,8,0,4" />
+                    <StackPanel x:Name="AdaptivePanel" MaxWidth="520" HorizontalAlignment="Stretch" Margin="0,4,0,8">
+                        <Slider x:Name="Adaptive" Tag="adaptive_level" Minimum="0" Maximum="100" StepFrequency="1" ValueChanged="Slider_Changed"
+                                Header="{l:Tr It='Quanto rumore lasciare passare', En='How much noise to let in'}" />
+                        <Grid>
+                            <TextBlock Style="{StaticResource Hint}" Text="{l:Tr It='Più rumore', En='More noise'}" />
+                            <TextBlock Style="{StaticResource Hint}" HorizontalAlignment="Right" Text="{l:Tr It='Meno rumore', En='Less noise'}" />
+                        </Grid>
+                    </StackPanel>
+                    <Grid x:Name="ConversationRow" ColumnSpacing="12" MinHeight="56">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock Text="{l:Tr It='Rilevamento conversazione', En='Conversation awareness'}" />
+                            <TextBlock Style="{StaticResource Hint}" Text="{l:Tr It='Quando parli abbassa la musica e fa sentire chi hai davanti', En='Lowers the music when you talk and lets you hear who is in front of you'}" />
+                        </StackPanel>
+                        <ToggleSwitch x:Name="Conversation" Grid.Column="1" Tag="conversation" Toggled="Switch_Toggled" />
+                    </Grid>
+                    <Grid x:Name="PersonalVolumeRow" ColumnSpacing="12" MinHeight="56">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock Text="{l:Tr It='Volume personalizzato', En='Personalised volume'}" />
+                            <TextBlock Style="{StaticResource Hint}" Text="{l:Tr It='Adatta il volume a ciò che hai intorno', En='Adapts the volume to your surroundings'}" />
+                        </StackPanel>
+                        <ToggleSwitch x:Name="PersonalVolume" Grid.Column="1" Tag="personal_volume" Toggled="Switch_Toggled" />
+                    </Grid>
+                    <Grid x:Name="OneBudRow" ColumnSpacing="12" MinHeight="56">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock Text="{l:Tr It='Cancellazione con un solo AirPod', En='Noise cancellation with one AirPod'}" />
+                            <TextBlock Style="{StaticResource Hint}" Text="{l:Tr It='Attiva anche quando ne indossi uno solo', En='Works also when you wear only one'}" />
+                        </StackPanel>
+                        <ToggleSwitch x:Name="OneBud" Grid.Column="1" Tag="one_bud_anc" Toggled="Switch_Toggled" />
+                    </Grid>
+                    <Grid x:Name="AllowOffRow" ColumnSpacing="12" MinHeight="56">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock Text="{l:Tr It='Permetti «Spenta»', En='Allow “Off”'}" />
+                            <TextBlock Style="{StaticResource Hint}" Text="{l:Tr It='Aggiunge la modalità senza cancellazione né trasparenza', En='Adds the mode with neither cancellation nor transparency'}" />
+                        </StackPanel>
+                        <ToggleSwitch x:Name="AllowOff" Grid.Column="1" Tag="allow_off" Toggled="Switch_Toggled" />
+                    </Grid>
+                </StackPanel>
+                </Border>
+
+                <Border Style="{StaticResource Card}">
+                <StackPanel Spacing="4">
+                    <TextBlock Style="{StaticResource CardTitle}" Margin="0,0,0,8" Text="{l:Tr It='Comandi sullo stelo', En='Stem controls'}" />
+                    <l:WrapPanel Spacing="16">
+                            <ComboBox x:Name="StemLeft" Tag="stem_left" MinWidth="260" SelectionChanged="Choice_Changed"
+                                      Header="{l:Tr It='Tieni premuto a sinistra', En='Press and hold, left'}">
+                                <ComboBoxItem Tag="mode" Content="{l:Tr It='Cambia modalità di ascolto', En='Change listening mode'}" />
+                                <ComboBoxItem Tag="mic" Content="{l:Tr It='Silenzia il microfono', En='Mute the microphone'}" />
+                                <ComboBoxItem Tag="window" Content="{l:Tr It='Mostra la finestra di Sonatina', En='Show the Sonatina window'}" />
+                            </ComboBox>
+                            <ComboBox x:Name="StemRight" Tag="stem_right" MinWidth="260" SelectionChanged="Choice_Changed"
+                                      Header="{l:Tr It='Tieni premuto a destra', En='Press and hold, right'}">
+                                <ComboBoxItem Tag="mode" Content="{l:Tr It='Cambia modalità di ascolto', En='Change listening mode'}" />
+                                <ComboBoxItem Tag="mic" Content="{l:Tr It='Silenzia il microfono', En='Mute the microphone'}" />
+                                <ComboBoxItem Tag="window" Content="{l:Tr It='Mostra la finestra di Sonatina', En='Show the Sonatina window'}" />
+                            </ComboBox>
+                    </l:WrapPanel>
+                    <StackPanel x:Name="CyclePanel" Spacing="8" Margin="0,12,0,12">
+                        <TextBlock Text="{l:Tr It='Modalità tra cui passare', En='Modes to go through'}" />
+                        <StackPanel x:Name="CycleRow" Orientation="Horizontal" Spacing="8" />
+                        <TextBlock Style="{StaticResource Hint}" Text="{l:Tr It='Ne servono almeno due.', En='At least two.'}" />
+                    </StackPanel>
+                    <l:WrapPanel Spacing="16">
+                            <ComboBox x:Name="PressSpeed" Tag="press_speed" MinWidth="260" SelectionChanged="Choice_Changed"
+                                      Header="{l:Tr It='Velocità della doppia pressione', En='Double press speed'}">
+                                <ComboBoxItem Tag="0" Content="{l:Tr It='Normale', En='Default'}" />
+                                <ComboBoxItem Tag="1" Content="{l:Tr It='Lenta', En='Slower'}" />
+                                <ComboBoxItem Tag="2" Content="{l:Tr It='Molto lenta', En='Slowest'}" />
+                            </ComboBox>
+                            <ComboBox x:Name="HoldDuration" Tag="hold_duration" MinWidth="260" SelectionChanged="Choice_Changed"
+                                      Header="{l:Tr It='Durata di «tieni premuto»', En='Press and hold duration'}">
+                                <ComboBoxItem Tag="0" Content="{l:Tr It='Normale', En='Default'}" />
+                                <ComboBoxItem Tag="1" Content="{l:Tr It='Più lunga', En='Longer'}" />
+                                <ComboBoxItem Tag="2" Content="{l:Tr It='Molto lunga', En='Longest'}" />
+                            </ComboBox>
+                    </l:WrapPanel>
+                    <Grid x:Name="VolumeSwipeRow" ColumnSpacing="12" MinHeight="56">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock Text="{l:Tr It='Volume scorrendo sullo stelo', En='Volume by swiping the stem'}" />
+                            <TextBlock Style="{StaticResource Hint}" Text="{l:Tr It='Scorri in su o in giù sullo stelo', En='Swipe up or down on the stem'}" />
+                        </StackPanel>
+                        <ToggleSwitch x:Name="VolumeSwipe" Grid.Column="1" Tag="volume_swipe" Toggled="Switch_Toggled" />
+                    </Grid>
+                </StackPanel>
+                </Border>
+
+                <Border Style="{StaticResource Card}">
+                <StackPanel Spacing="4">
+                    <TextBlock Style="{StaticResource CardTitle}" Margin="0,0,0,8" Text="{l:Tr It='Orecchio, microfono e suoni', En='Ears, microphone and sounds'}" />
+                    <Grid ColumnSpacing="12" MinHeight="56">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock Text="{l:Tr It='Rilevamento automatico orecchio', En='Automatic ear detection'}" />
+                            <TextBlock Style="{StaticResource Hint}" Text="{l:Tr It='Pausa quando togli un AirPod, riprende quando lo rimetti', En='Pauses when you take one out, plays when you put it back'}" />
+                        </StackPanel>
+                        <ToggleSwitch x:Name="EarDetection" Grid.Column="1" Tag="ear_detection" Toggled="Switch_Toggled" />
+                    </Grid>
+                    <Rectangle Style="{StaticResource Divider}" />
+                    <Grid x:Name="DuckRow" ColumnSpacing="12" MinHeight="56">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock Text="{l:Tr It='Abbassa la musica quando parlo', En='Lower the music when I talk'}" />
+                            <TextBlock Style="{StaticResource Hint}" Text="{l:Tr It='Serve il rilevamento conversazione', En='Needs conversation awareness'}" />
+                        </StackPanel>
+                        <ToggleSwitch x:Name="Duck" Grid.Column="1" Tag="airpods_duck" Toggled="Option_Toggled" />
+                    </Grid>
+                    <Grid x:Name="SleepRow" ColumnSpacing="12" MinHeight="56">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock Text="{l:Tr It='Pausa quando ti addormenti', En='Pause when you fall asleep'}" />
+                            <TextBlock Style="{StaticResource Hint}" Text="{l:Tr It='La decidono le AirPods: su Windows è ancora da verificare', En='Decided by the AirPods: still to be verified on Windows'}" />
+                        </StackPanel>
+                        <ToggleSwitch x:Name="Sleep" Grid.Column="1" Tag="sleep" Toggled="Switch_Toggled" />
+                    </Grid>
+                    <l:WrapPanel Spacing="16">
+                            <ComboBox x:Name="MicSide" Tag="mic_side" MinWidth="260" SelectionChanged="Choice_Changed"
+                                      Header="{l:Tr It='Microfono', En='Microphone'}">
+                                <ComboBoxItem Tag="auto" Content="{l:Tr It='Automatico', En='Automatic'}" />
+                                <ComboBoxItem Tag="left" Content="{l:Tr It='Sempre AirPod sinistro', En='Always left AirPod'}" />
+                                <ComboBoxItem Tag="right" Content="{l:Tr It='Sempre AirPod destro', En='Always right AirPod'}" />
+                            </ComboBox>
+                            <Slider x:Name="Tone" Tag="tone_volume" Width="260" Minimum="15" Maximum="100" StepFrequency="1" ValueChanged="Slider_Changed"
+                                    Header="{l:Tr It='Volume dei suoni delle AirPods', En='Volume of the AirPods sounds'}" />
+                    </l:WrapPanel>
+                </StackPanel>
+                </Border>
+
+                <Border x:Name="SpatialCard" Style="{StaticResource Card}">
+                <StackPanel Spacing="4">
+                    <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,0,0,8">
+                        <TextBlock Style="{StaticResource CardTitle}" Text="{l:Tr It='Audio spaziale', En='Spatial audio'}" />
+                        <l:Pill x:Name="SpatialCardPill" />
+                    </StackPanel>
+                    <TextBlock Style="{StaticResource Secondary}" Text="{l:Tr It='La musica sembra venire da due casse davanti a te. «Segue la testa» le tiene ferme quando ti giri.', En='The music seems to come from two speakers in front of you. “Follows the head” keeps them still when you turn.'}" />
+                    <l:Segmented x:Name="Spatial" Margin="0,8,0,4" />
+                    <TextBlock x:Name="SpatialState" Style="{StaticResource Hint}" />
+                    <StackPanel x:Name="SpatialPanel" MaxWidth="520" Margin="0,8,0,0" Spacing="8">
+                        <Slider x:Name="Room" Tag="spatial_room" Minimum="0" Maximum="100" StepFrequency="1" ValueChanged="Slider_Changed"
+                                Header="{l:Tr It='Stanza', En='Room'}" />
+                        <StackPanel x:Name="HeadPanel" Spacing="8">
+                            <Button Click="Recenter_Click" Content="{l:Tr It='Metti al centro adesso', En='Recentre now'}" />
+                            <CheckBox x:Name="Invert" Click="Invert_Click" Content="{l:Tr It='Il suono gira al contrario: inverti', En='The sound turns the wrong way: invert'}" />
+                        </StackPanel>
+                    </StackPanel>
+                </StackPanel>
+                </Border>
+
+                <Border x:Name="HiresCard" Style="{StaticResource Card}">
+                <StackPanel Spacing="4">
+                    <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,0,0,8">
+                        <TextBlock Style="{StaticResource CardTitle}" Text="{l:Tr It='Microfono in alta qualità', En='High-quality microphone'}" />
+                        <l:Pill x:Name="HiresCardPill" />
+                    </StackPanel>
+                    <Grid ColumnSpacing="12" MinHeight="56">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock Text="{l:Tr It='Voce a banda piena, musica sempre in stereo', En='Full-band voice, music always in stereo'}" />
+                            <TextBlock Style="{StaticResource Hint}" Text="{l:Tr It='In chiamata usa lo stesso formato di iPhone e Mac. Se non parte, Sonatina torna da sola al microfono normale', En='During calls it uses the same format as iPhone and Mac. If it does not start, Sonatina goes back to the normal microphone by itself'}" />
+                        </StackPanel>
+                        <ToggleSwitch x:Name="Hires" Grid.Column="1" Tag="airpods_hires_mic" Toggled="Option_Toggled" />
+                    </Grid>
+                    <TextBlock x:Name="HiresState" Style="{StaticResource Hint}" />
+                </StackPanel>
+                </Border>
+
+                <Border Style="{StaticResource Card}">
+                <StackPanel Spacing="4">
+                    <TextBlock Style="{StaticResource CardTitle}" Margin="0,0,0,8" Text="{l:Tr It='Nome e informazioni', En='Name and information'}" />
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <TextBox x:Name="NameBox" Width="320" MaxLength="32" Header="{l:Tr It='Nome', En='Name'}" />
+                        <Button VerticalAlignment="Bottom" Click="Rename_Click" Content="{l:Tr It='Rinomina', En='Rename'}" />
+                    </StackPanel>
+                    <TextBlock x:Name="InfoText" Style="{StaticResource Secondary}" Margin="0,12,0,0" IsTextSelectionEnabled="True" />
+                </StackPanel>
+                </Border>
+
+            </StackPanel>
+
+            <Border Style="{StaticResource Card}">
+                    <Grid ColumnSpacing="12" MinHeight="56">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock Text="{l:Tr It='Comandi delle AirPods', En='AirPods controls'}" />
+                            <TextBlock Style="{StaticResource Hint}" Text="{l:Tr It='Spento, Sonatina usa le AirPods come cuffie qualsiasi: solo musica e tasti', En='When off, Sonatina treats the AirPods as any headphones: music and buttons only'}" />
+                        </StackPanel>
+                        <ToggleSwitch x:Name="MasterSwitch" Grid.Column="1" Tag="airpods_controls" Toggled="Option_Toggled" />
+                    </Grid>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</Page>

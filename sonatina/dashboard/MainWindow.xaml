@@ -38,6 +38,10 @@
                 <NavigationViewItem Tag="headsets" Content="{l:Tr It='Cuffie', En='Headphones'}">
                     <NavigationViewItem.Icon><FontIcon Glyph="&#xE7F6;" /></NavigationViewItem.Icon>
                 </NavigationViewItem>
+                <!-- only when AirPods are paired (1.4.0) -->
+                <NavigationViewItem x:Name="AirPodsItem" Tag="airpods" Content="AirPods" Visibility="Collapsed">
+                    <NavigationViewItem.Icon><FontIcon Glyph="&#xE95B;" /></NavigationViewItem.Icon>
+                </NavigationViewItem>
                 <NavigationViewItem Tag="quality" Content="{l:Tr It='Qualità audio', En='Audio quality'}">
                     <NavigationViewItem.Icon><FontIcon Glyph="&#xE8D6;" /></NavigationViewItem.Icon>
                 </NavigationViewItem>
