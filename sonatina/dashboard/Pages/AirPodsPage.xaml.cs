@@ -114,7 +114,7 @@ public sealed partial class AirPodsPage : Page, IStatusView
                 "adaptive" => L.T("Mescola cancellazione e trasparenza secondo quello che hai intorno.",
                                   "Blends cancellation and transparency according to your surroundings."),
                 "transparency" => L.T("Fa sentire quello che succede intorno.", "Lets you hear what is around you."),
-                _ => "",
+                _ => L.T("Le AirPods stanno mandando le impostazioni…", "The AirPods are sending their settings…"),
             };
             AdaptivePanel.Visibility = mode == "adaptive" && J.I(pods, "adaptive_level") is not null
                 ? Visibility.Visible : Visibility.Collapsed;
@@ -125,6 +125,9 @@ public sealed partial class AirPodsPage : Page, IStatusView
             Switch(pods, AllowOff, AllowOffRow);
 
             // stem
+            bool complete = J.B(pods, "complete");
+            StemCard.Visibility = EarCard.Visibility = InfoCard.Visibility =
+                complete ? Visibility.Visible : Visibility.Collapsed;
             Pick(StemLeft, J.S(pods, "stem", "left"));
             Pick(StemRight, J.S(pods, "stem", "right"));
             var cycle = J.Strings(pods, "cycle").ToHashSet();
@@ -156,6 +159,9 @@ public sealed partial class AirPodsPage : Page, IStatusView
             int yaw = J.I(pods, "yaw") ?? 0;
             SpatialState.Text = spatial switch
             {
+                "head" when J.S(pods, "motion") == "none" =>
+                    L.T("Le AirPods non mandano i movimenti della testa: il suono resta fisso.",
+                        "The AirPods are not sending the head motion: the sound stays fixed."),
                 "head" when !J.B(pods, "head") => L.T("In attesa dei movimenti della testa: per ora il suono resta fisso.",
                                                       "Waiting for the head motion: the sound stays fixed for now."),
                 "head" => Math.Abs(yaw) < 5 ? L.T("Testa al centro", "Head at the centre")

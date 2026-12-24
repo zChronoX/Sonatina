@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 
 import sonatina_aacp as aacp
@@ -57,6 +58,8 @@ async def apple_product(connection) -> bool | None:
 class AirPods:
     RETRY_S = (1.0, 3.0, 8.0, 20.0)
     OPEN_S = 12.0                    # the AirPods give up by themselves after 6: let them close it
+    AGAIN_S = (1.0, 3.0, 5.0, 8.0)   # settings still missing: greet again after these
+    SENSORS_WAIT_S = 6.0             # for the announcement of the sensors, before asking for it
     GAP_S = 0.2                      # between the packets of the handshake
     RESUME_WITHIN_S = 600.0          # AirPods back in the ears later than this: no automatic play
     MOTION_WAIT_S = 3.0
@@ -97,6 +100,10 @@ class AirPods:
         self.motion_seq = 0
         self.motion_at = 0.0
         self.motion_count = 0
+        self.motion_state = "off"             # off | waiting | on | none
+        self.sensors: set[int] = set()        # sensor services the AirPods announced
+        self.sensors_changed: asyncio.Event = asyncio.Event()
+        self.odd_reports = 0
         self.reference = None
         self.yaw = 0.0
 
@@ -233,10 +240,40 @@ class AirPods:
         await asyncio.sleep(0.5)             # let the first burst of values arrive
         self.status = "ready"
         log.info("AirPods: ready: %s", self.describe())
+        self.jobs.add(asyncio.get_running_loop().create_task(self._complete(self.channel)))
         self._apply_stem()
         self.host.apply_spatial()
         self.update_motion()
         self.host._changed_state()
+
+    @property
+    def complete(self) -> bool:
+        """Name and settings arrived, not only battery and ears."""
+        return bool(self.info) and bool(self.controls)
+
+    async def _complete(self, channel) -> None:
+        """The first greeting often brings only battery and ears, and the settings 30 s later
+        (AirPods 5, 24/12): greeting them again brings the rest."""
+        started = time.monotonic()
+        try:
+            for wait in self.AGAIN_S:
+                await asyncio.sleep(wait)
+                if self.complete or self.channel is not channel:
+                    break
+                log.info("AirPods: settings not here yet, greeting again")
+                for packet in (aacp.HANDSHAKE, aacp.FEATURES, aacp.NOTIFICATIONS):
+                    self.send(packet)
+                    await asyncio.sleep(self.GAP_S)
+            while not self.complete and self.channel is channel:
+                await asyncio.sleep(1.0)
+            if self.channel is channel:
+                await asyncio.sleep(0.5)
+                log.info("AirPods: settings complete after %.0f s: %s", time.monotonic() - started, self.describe())
+                self._apply_stem()
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            log.info("AirPods: greeting again: %r", error)
 
     def describe(self) -> str:
         parts = [self.info.get("model_name") or "?", self.info.get("firmware", "")]
@@ -403,8 +440,30 @@ class AirPods:
 
     def cycle(self) -> list[str]:
         value = self.controls.get(aacp.C_CYCLE)
-        bits = value[0] if value else 0
-        return [m for m in MODE_ORDER if bits & aacp.CYCLE_BITS[m]]
+        if value is None:
+            if not self.unreported:
+                return []
+            return [m for m in MODE_ORDER if m in (self._chosen("cycle") or ("anc", "adaptive", "transparency"))]
+        return [m for m in MODE_ORDER if value[0] & aacp.CYCLE_BITS[m]]
+
+    @property
+    def unreported(self) -> bool:
+        """AirPods 5 have the stem and microphone settings but do not say their value (24/12):
+        shown with what was chosen here last."""
+        return self.complete and self.info.get("model_name") == "AirPods 5"
+
+    def _chosen(self, name: str):
+        return (self.s.headsets.get(self.host.peer or "", {}).get("airpods_chosen") or {}).get(name)
+
+    def _choose(self, name: str, value) -> None:
+        self.s.headsets.setdefault(self.host.peer or "", {}).setdefault("airpods_chosen", {})[name] = value
+        self.host._changed()
+
+    def _mic_side(self) -> str | None:
+        value = self.controls.get(aacp.C_MIC_SIDE)
+        if value is not None:
+            return aacp.MIC_SIDES.get(value[0], "auto")
+        return (self._chosen("mic_side") or "auto") if self.unreported else None
 
     def next_mode(self) -> str:
         """What the stem would choose, when Sonatina handles the stem itself."""
@@ -433,11 +492,13 @@ class AirPods:
         elif name == "mic_side":
             sides = {v: k for k, v in aacp.MIC_SIDES.items()}
             self._write(aacp.C_MIC_SIDE, sides[str(value)])
+            self._choose("mic_side", str(value))
         elif name == "cycle":
             chosen = [m for m in MODE_ORDER if m in value]
             if len(chosen) < 2:
                 raise ValueError(tr("Servono almeno due modalità", "At least two modes are needed"))
             self._write(aacp.C_CYCLE, sum(aacp.CYCLE_BITS[m] for m in chosen))
+            self._choose("cycle", chosen)
         elif name in ("stem_left", "stem_right"):
             if value not in STEM_ACTIONS:
                 raise ValueError("action")
@@ -521,18 +582,42 @@ class AirPods:
         elif not wanted and running and self.motion_task is not None:
             self.motion_task.cancel()
 
-    def _services(self) -> tuple[int, ...]:
-        if self.info.get("model_name") == "AirPods 5":
-            return aacp.CMA_COMMAND, aacp.DEVMOTION6, aacp.ACTIVITY
-        return aacp.DEVMOTION6, aacp.ACTIVITY, aacp.CMA_COMMAND
+    def _services(self) -> list[int]:
+        """Where to ask for the motion, best first. Commands go to the number of the service,
+        or to that number + 64 on the newer models (AirPods 5: 15 announced, 79 commanded)."""
+        order = [s for s in (aacp.DEVMOTION6, aacp.CMA, aacp.ACTIVITY) if s in self.sensors]
+        order += [s for s in (aacp.CMA, aacp.DEVMOTION6, aacp.ACTIVITY) if s not in order]
+        newer = self.info.get("model_name") == "AirPods 5"
+        out: list[int] = []
+        for s in order:
+            out += [s | 64, s] if newer else [s, s | 64]
+        return out
 
     def _ask_motion(self, service: int, interval_us: int) -> None:
         self.motion_seq += 1
-        self.send(aacp.sensor_interval(service, interval_us, self.motion_seq))
+        packet = aacp.sensor_interval(service, interval_us, self.motion_seq)
+        self.send(packet)
+        log.info("AirPods > %s", packet.hex(" "))
 
-    async def _motion(self) -> None:
-        service = None
-        try:
+    async def _find_motion(self) -> int:
+        """Waits for the sensors to be announced (a request before that is lost), then tries
+        the services; if none answers, once more at each new announcement."""
+        while True:
+            self.motion_state = "waiting"
+            self._changed()
+            if not self.sensors:
+                try:
+                    await asyncio.wait_for(self.sensors_changed.wait(), self.SENSORS_WAIT_S)
+                except asyncio.TimeoutError:
+                    self.motion_seq += 1
+                    self.send(aacp.request_descriptors(self.motion_seq))
+                    log.info("AirPods: sensors not announced yet, asked for them")
+                    try:
+                        await asyncio.wait_for(self.sensors_changed.wait(), self.SENSORS_WAIT_S)
+                    except asyncio.TimeoutError:
+                        log.info("AirPods: no announcement, trying anyway")
+            await asyncio.sleep(0.3)                # the announcements come in a burst
+            self.sensors_changed.clear()
             for service in self._services():
                 self.motion_count = 0
                 self._ask_motion(service, 40_000)
@@ -540,17 +625,28 @@ class AirPods:
                 if self.motion_count:
                     log.info("AirPods: head motion from service %d, %.0f reports/s", service,
                              self.motion_count / self.MOTION_WAIT_S)
-                    break
+                    return service
                 self._ask_motion(service, 0)
-            else:
-                service = None
-                log.warning("AirPods: no head motion from this model: spatial audio stays fixed")
-                return
+            self.motion_state = "none"
+            self._changed()
+            log.warning("AirPods: no head motion (sensors announced: %s): spatial audio stays fixed",
+                        sorted(self.sensors) or "none")
+            await self.sensors_changed.wait()
+
+    async def _motion(self) -> None:
+        service = None
+        try:
+            service = await self._find_motion()
+            self.motion_state = "on"
+            self._changed()
             self.motion_service = service
-            last_log = time.monotonic()
+            last_log = asked = time.monotonic()
             while True:
                 await asyncio.sleep(1.0)
                 now = time.monotonic()
+                if now - max(self.motion_at, asked) > 4.0:     # stopped: another AirPod took over...
+                    asked = now
+                    self._ask_motion(service, 40_000)
                 if now - self.motion_at > 2.0 and self.yaw != 0.0:   # no data: back to the front
                     self._set_yaw(0.0)
                 if now - last_log >= 60.0:
@@ -563,6 +659,7 @@ class AirPods:
             log.info("AirPods: head motion: %r", error)
         finally:
             self.motion_service = None
+            self.motion_state = "off"
             self.reference = None
             self._set_yaw(0.0)
             if service is not None and self.channel is not None:
@@ -574,6 +671,20 @@ class AirPods:
     def _on_motion(self, payload: bytes) -> None:
         motion = aacp.parse_motion(payload)
         if motion is None:
+            sensors = aacp.parse_sensors(payload)
+            for service, text in sensors.announced.items():
+                if service not in self.sensors:
+                    words = re.findall(rb"[A-Za-z][A-Za-z0-9 ._-]{3,}", text)
+                    log.info("AirPods: sensor %d announced (%d bytes): %s", service, len(text),
+                             " ".join(w.decode("ascii") for w in words)[:300])
+            if sensors.announced:
+                self.sensors |= set(sensors.announced)
+                self.sensors_changed.set()
+            for service, report in sensors.reports:
+                self.odd_reports += 1
+                if self.odd_reports <= 12:            # a format we do not know: learn it
+                    log.info("AirPods: sensor %d report not understood (%d bytes): %s", service, len(report),
+                             report[:128].hex(" "))
             return
         now = time.monotonic()
         self.motion_count += 1
@@ -610,9 +721,9 @@ class AirPods:
             "adaptive_level": c[aacp.C_ADAPTIVE_LEVEL][0] if aacp.C_ADAPTIVE_LEVEL in c else None,
             "switches": {name: c[ident][0] == 1 for name, ident in aacp.SWITCHES.items() if ident in c},
             "numbers": numbers, "stem": self.stem(),
-            "mic_side": aacp.MIC_SIDES.get(c[aacp.C_MIC_SIDE][0], "auto") if aacp.C_MIC_SIDE in c else None,
+            "mic_side": self._mic_side(), "complete": self.complete,
             "can_stream_mic": self.ready and bool(getattr(self.host.lib, "has_eld", False)),
-            "head": self.motion_service is not None, "yaw": round(self.yaw * 57.3),
+            "head": self.motion_service is not None, "motion": self.motion_state, "yaw": round(self.yaw * 57.3),
         }
 
     def tray_battery(self) -> str:

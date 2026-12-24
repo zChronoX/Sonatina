@@ -268,6 +268,48 @@ class Motion:
     sequence: int
 
 
+def request_descriptors(seq: int) -> bytes:
+    """Asks the AirPods to announce their sensor services again."""
+    data = b"\x08" + _varint(seq) + b"\x22\x00"
+    return message(OP_RTBUDDY, struct.pack("<IH", SENSOR_WX, len(data)) + data)
+
+
+@dataclass
+class Sensors:
+    """What an RTBuddy sensor message says, besides the motion itself."""
+    announced: dict[int, bytes]                       # service -> its description
+    ready: list[int]                                  # services acknowledged as running
+    reports: list[tuple[int, bytes]]                  # (service, raw report)
+
+
+def parse_sensors(payload: bytes) -> Sensors:
+    out = Sensors({}, [], [])
+    if len(payload) < 6:
+        return out
+    descriptor, size = struct.unpack_from("<IH", payload)
+    if descriptor != SENSOR_WX:
+        return out
+    try:
+        for number, value in _fields(payload[6:6 + size]):
+            if not isinstance(value, bytes):
+                continue
+            if number in (5, 7, 12):
+                inner = dict(_fields(value))
+                service = inner.get(1)
+                if not isinstance(service, int):
+                    continue
+                body = inner.get(2 if number == 5 else 3, b"")
+                if number == 12:
+                    out.ready.append(service)
+                elif isinstance(body, bytes) and number == 5:
+                    out.announced[service] = body
+                elif isinstance(body, bytes):
+                    out.reports.append((service, body))
+    except (ValueError, IndexError):
+        pass
+    return out
+
+
 def parse_motion(payload: bytes) -> Motion | None:
     """A head motion report out of an RTBuddy message (payload after the opcode)."""
     if len(payload) < 6:

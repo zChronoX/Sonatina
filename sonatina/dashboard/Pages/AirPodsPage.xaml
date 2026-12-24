@@ -65,7 +65,7 @@
                     <TextBlock Style="{StaticResource CardTitle}" Margin="0,0,0,8" Text="{l:Tr It='Modalità di ascolto', En='Listening mode'}" />
                     <Grid x:Name="ModeRow" ColumnSpacing="8" />
                     <TextBlock x:Name="ModeHint" Style="{StaticResource Secondary}" Margin="0,8,0,4" />
-                    <StackPanel x:Name="AdaptivePanel" MaxWidth="520" HorizontalAlignment="Stretch" Margin="0,4,0,8">
+                    <StackPanel x:Name="AdaptivePanel" Width="520" HorizontalAlignment="Left" Margin="0,4,0,8">
                         <Slider x:Name="Adaptive" Tag="adaptive_level" Minimum="0" Maximum="100" StepFrequency="1" ValueChanged="Slider_Changed"
                                 Header="{l:Tr It='Quanto rumore lasciare passare', En='How much noise to let in'}" />
                         <Grid>
@@ -120,7 +120,7 @@
                 </StackPanel>
                 </Border>
 
-                <Border Style="{StaticResource Card}">
+                <Border x:Name="StemCard" Style="{StaticResource Card}">
                 <StackPanel Spacing="4">
                     <TextBlock Style="{StaticResource CardTitle}" Margin="0,0,0,8" Text="{l:Tr It='Comandi sullo stelo', En='Stem controls'}" />
                     <l:WrapPanel Spacing="16">
@@ -170,7 +170,7 @@
                 </StackPanel>
                 </Border>
 
-                <Border Style="{StaticResource Card}">
+                <Border x:Name="EarCard" Style="{StaticResource Card}">
                 <StackPanel Spacing="4">
                     <TextBlock Style="{StaticResource CardTitle}" Margin="0,0,0,8" Text="{l:Tr It='Orecchio, microfono e suoni', En='Ears, microphone and sounds'}" />
                     <Grid ColumnSpacing="12" MinHeight="56">
@@ -229,7 +229,7 @@
                     <TextBlock Style="{StaticResource Secondary}" Text="{l:Tr It='La musica sembra venire da due casse davanti a te. «Segue la testa» le tiene ferme quando ti giri.', En='The music seems to come from two speakers in front of you. “Follows the head” keeps them still when you turn.'}" />
                     <l:Segmented x:Name="Spatial" Margin="0,8,0,4" />
                     <TextBlock x:Name="SpatialState" Style="{StaticResource Hint}" />
-                    <StackPanel x:Name="SpatialPanel" MaxWidth="520" Margin="0,8,0,0" Spacing="8">
+                    <StackPanel x:Name="SpatialPanel" Width="520" HorizontalAlignment="Left" Margin="0,8,0,0" Spacing="8">
                         <Slider x:Name="Room" Tag="spatial_room" Minimum="0" Maximum="100" StepFrequency="1" ValueChanged="Slider_Changed"
                                 Header="{l:Tr It='Stanza', En='Room'}" />
                         <StackPanel x:Name="HeadPanel" Spacing="8">
@@ -261,7 +261,7 @@
                 </StackPanel>
                 </Border>
 
-                <Border Style="{StaticResource Card}">
+                <Border x:Name="InfoCard" Style="{StaticResource Card}">
                 <StackPanel Spacing="4">
                     <TextBlock Style="{StaticResource CardTitle}" Margin="0,0,0,8" Text="{l:Tr It='Nome e informazioni', En='Name and information'}" />
                     <StackPanel Orientation="Horizontal" Spacing="8">

@@ -75,8 +75,10 @@ def motion_message(service, degrees, seq):
 class FakePods:
     """The AirPods end of the control channel."""
 
-    def __init__(self, device, mode=l2cap.TransmissionMode.BASIC, motion_service=aacp.CMA_COMMAND, mic=True):
+    def __init__(self, device, mode=l2cap.TransmissionMode.BASIC, motion_service=aacp.CMA_COMMAND, mic=True,
+                 lazy=False):
         self.got = []
+        self.lazy, self.greetings, self.announced = lazy, 0, False
         self.values = {0x0D: 2, 0x1A: 0x0E, 0x2E: 50, 0x28: 1, 0x26: 2, 0x1B: 2, 0x34: 2, 0x17: 0, 0x18: 0,
                        0x0A: 1, 0x01: 0, 0x1F: 80, 0x35: 2, 0x16: 1}
         self.channel = None
@@ -113,7 +115,12 @@ class FakePods:
             self.send(bytes.fromhex('0100040000000000'))
         elif sdu == aacp.FEATURES:
             self.send(bytes.fromhex('040004002b0001'))
+        elif sdu == aacp.NOTIFICATIONS and self.lazy and self.greetings == 0:
+            self.greetings = 1                       # as the real ones: battery and ears only
+            self.battery(94, 90, 0)
+            self.ears(0, 0)
         elif sdu == aacp.NOTIFICATIONS:
+            loop.call_later(0.3, self.announce)
             self.send(aacp.message(aacp.OP_INFORMATION, bytes.fromhex('02d5000400') + b'\0'.join(
                 [b'AirPods di Giovanni', b'A3531', b'Apple Inc.', b'SER123', b'81.2675000075000000.7000',
                  b'81.2675000075000000.7000', b'1.0.0', b'com.apple.accessory.updater', b'L1', b'R1', b'8454624'])
@@ -133,11 +140,23 @@ class FakePods:
             self.send(sdu[:11])
         elif aacp.opcode_of(sdu) == aacp.OP_RTBUDDY:
             on = sdu != aacp.sensor_interval(self.motion_service, 0, sdu[13])
-            if on and bytes([0x08, self.motion_service, 0x10, 0x02]) in sdu and not self.motion_on:
+            if on and self.announced and bytes([0x08, self.motion_service, 0x10, 0x02]) in sdu and not self.motion_on:
                 self.motion_on = True
                 self.tasks.append(loop.create_task(self.stream_motion()))
             elif not on:
                 self.motion_on = False
+
+    def announce(self):
+        """Sensors 15, 12 and 17, as in the log of 24/12."""
+        self.announced = True
+        for seq, services in ((1, (15,)), (2, (12, 17))):
+            data = bytes([0x08, seq, 0x10, 0x01])
+            for service in services:
+                text = b'\xd3\x00\x00\x00\x0d\x00\x00\x81VendorID@' + bytes(100)
+                inner = bytes([0x08, service, 0x12, len(text)]) + text
+                data += b'\x2a' + aacp._varint(len(inner)) + inner
+            self.send(aacp.message(aacp.OP_RTBUDDY, struct.pack('<IH', aacp.SENSOR_WX, len(data)) + data))
+        self.send(bytes.fromhex('0400040017000000100008000803100162' + '02080f'))
 
     def battery(self, left, right, case):
         self.send(aacp.message(aacp.OP_BATTERY, bytes([3, 4, 1, left, 2, 1, 2, 1, right, 2, 1, 8, 1, case, 1, 1])))
@@ -407,6 +426,34 @@ async def microphone(mic=True):
     await host.pump.stop()
 
 
+async def lazy():
+    """24/12: only battery and ears at first; spatial audio already on; the first request
+    for the head motion must wait for the sensors."""
+    host, pods, _rx, tone = await connect('AirPods', lazy=True)
+    host.airpods.AGAIN_S = (0.3, 0.5)
+    host.s.airpods_spatial = 'head'
+    await until(lambda: host.airpods.ready, what='ready with little')
+    assert host.snapshot()['airpods']['mode'] is None and not host.snapshot()['airpods']['complete']
+    await until(lambda: host.airpods.complete, 4, 'the rest after greeting again')
+    await until(lambda: host.airpods.motion_service is not None, 8, 'motion')
+    assert host.airpods.motion_service == 79 and host.airpods.sensors == {12, 15, 17}
+    snap = host.snapshot()['airpods']
+    assert snap['motion'] == 'on' and snap['mode'] == 'anc', snap
+    # settings the AirPods 5 do not report: what was chosen here
+    for ident in (aacp.C_CYCLE, aacp.C_MIC_SIDE):
+        host.airpods.controls.pop(ident)
+    assert host.snapshot()['airpods']['mic_side'] == 'auto' and len(host.snapshot()['airpods']['cycle']) == 3
+    await host.airpods_set('cycle', ['anc', 'transparency'])
+    host.airpods.controls.pop(aacp.C_CYCLE)
+    assert host.snapshot()['airpods']['cycle'] == ['anc', 'transparency']
+    # the stream stops (the other AirPod becomes the primary one): asked again
+    pods.motion_on = False
+    await until(lambda: pods.motion_on, 8, 'asked again')
+    tone.stop()
+    await host.pump.stop()
+    print('late settings OK')
+
+
 async def recognised():
     # renamed AirPods: the Device ID says Apple; the peer insists on retransmission mode
     host, pods, _rx, tone = await connect('Le cuffie', pnp_record(0x004C, 1),
@@ -437,6 +484,7 @@ async def main():
     await controls()
     await microphone()
     await microphone(mic=False)
+    await lazy()
     await recognised()
     print('AIRPODS OK')
 
