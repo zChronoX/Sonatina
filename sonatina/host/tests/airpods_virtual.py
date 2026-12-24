@@ -5,6 +5,7 @@ import array, asyncio, json, logging, math, os, struct, sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 import sonatina_aacp as aacp
 import sonatina_host as sh
+import sonatina_l2cap
 from bumble import avdtp, core, l2cap, sdp
 from bumble.controller import Controller
 from bumble.core import PhysicalTransport
@@ -23,6 +24,8 @@ ELD = [bytes.fromhex(line) for line in open(os.path.join(HERE, 'data', 'eld_1khz
 
 
 def protocol_checks():
+    assert sonatina_l2cap.accepted_options(bytes.fromhex('010200080202c8008a0100')) == bytes.fromhex('01020008')
+    assert sonatina_l2cap.accepted_options(b'\x06\x01\x00') == b'\x06\x01\x00', 'really unknown: still refused'
     b = aacp.parse_battery(bytes.fromhex('03 02 01 64 02 01 04 01 5f 01 01 08 01 00 04 01'))
     assert b == {'right': {'percent': 100, 'charging': False}, 'left': {'percent': 95, 'charging': True}}, b
     assert aacp.first_bud(bytes.fromhex('0302016402010401630101')) == 'right'
@@ -81,7 +84,19 @@ class FakePods:
         self.motion_service, self.motion_on, self.degrees = motion_service, False, 5.0
         self.mic, self.mic_on, self.tasks = mic, False, []
         self.stamp = 1000
-        device.create_l2cap_server(l2cap.ClassicChannelSpec(psm=aacp.PSM, mtu=2048, mode=mode), self.on_channel)
+        device.create_l2cap_server(l2cap.ClassicChannelSpec(
+            psm=aacp.PSM, mtu=2048, mode=mode, fcs_enabled=mode != l2cap.TransmissionMode.BASIC), self.on_channel)
+        # the real ones (24/12) add options Bumble rejects: flush timeout, QoS, a hint
+        manager = device.l2cap_channel_manager
+        send = manager.send_control_frame
+
+        def with_apple_options(connection, cid, frame):
+            if isinstance(frame, l2cap.L2CAP_Configure_Request):
+                frame = l2cap.L2CAP_Configure_Request(
+                    identifier=frame.identifier, destination_cid=frame.destination_cid, flags=0,
+                    options=bytes.fromhex('0202c800') + frame.options + b'\x03\x16' + bytes(22) + b'\x8a\x01\x00')
+            send(connection, cid, frame)
+        manager.send_control_frame = with_apple_options
 
     def on_channel(self, channel):
         self.channel = channel

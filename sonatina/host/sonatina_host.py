@@ -43,6 +43,7 @@ from bumble.pairing import PairingConfig
 
 import sonatina_avrcp
 import sonatina_hfp
+import sonatina_l2cap
 import sonatina_media
 import sonatina_output
 import sonatina_radio
@@ -313,6 +314,7 @@ class SonatinaHost:
         device.pairing_config_factory = lambda connection: PairingConfig(mitm=False)
 
     def attach(self, device: Device) -> None:
+        sonatina_l2cap.install()               # before any channel: Apple options (1.4.1)
         self.device = device
         self.configure_device(device)
         self.hfp.attach(device)

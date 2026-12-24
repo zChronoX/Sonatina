@@ -56,6 +56,7 @@ async def apple_product(connection) -> bool | None:
 
 class AirPods:
     RETRY_S = (1.0, 3.0, 8.0, 20.0)
+    OPEN_S = 12.0                    # the AirPods give up by themselves after 6: let them close it
     GAP_S = 0.2                      # between the packets of the handshake
     RESUME_WITHIN_S = 600.0          # AirPods back in the ears later than this: no automatic play
     MOTION_WAIT_S = 3.0
@@ -201,7 +202,9 @@ class AirPods:
 
         mode = l2cap.TransmissionMode.ENHANCED_RETRANSMISSION if ertm else l2cap.TransmissionMode.BASIC
         channel = await asyncio.wait_for(connection.create_l2cap_channel(
-            l2cap.ClassicChannelSpec(psm=aacp.PSM, mtu=MTU, mode=mode)), 6.0)
+            l2cap.ClassicChannelSpec(psm=aacp.PSM, mtu=MTU, mode=mode, fcs_enabled=ertm)), self.OPEN_S)
+        if ertm:                     # the checksum is dropped only if both sides ask for it: we do not
+            channel.fcs_enabled = True
         self.first_data, self.acked = asyncio.Event(), asyncio.Event()
         channel.sink = self._on_sdu
         channel.on("close", closed.set)
