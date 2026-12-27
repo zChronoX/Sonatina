@@ -22,7 +22,7 @@
 #define SONT_API __attribute__((visibility("default")))
 #endif
 
-SONT_API int sont_codec_version(void) { return 8; }
+SONT_API int sont_codec_version(void) { return 9; }
 
 /* ------------------------------------------------------------------ LDAC */
 
@@ -128,6 +128,14 @@ SONT_API int sont_sbc_set_bitpool(void *h, unsigned bitpool)
 
 /* ------------------------------------------------------------------ AAC */
 
+/* FDK cuts at 17 kHz at every bitrate above 96 kbit/s a channel. With room to spare the
+ * treble goes on to 19 kHz; with less, the default (1.4.3). */
+static UINT sont_aac_bandwidth(unsigned bitrate, unsigned channels)
+{
+    unsigned each = bitrate / (channels ? channels : 1);
+    return each >= 112000 ? 19000 : 0;
+}
+
 /* AAC-LC in LATM (audioMuxVersion 0, StreamMuxConfig in every frame), the A2DP
  * packetization: one AudioMuxElement = one RTP payload. Settings follow Android's
  * a2dp_aac_encoder: afterburner on, peak bitrate bounded by the media MTU so that
@@ -154,6 +162,11 @@ SONT_API void *sont_aac_create(unsigned sampling, unsigned channels, unsigned bi
         return NULL;
     }
     if (vbr_mode == 0 && aacEncoder_SetParam(h, AACENC_BITRATE, bitrate) != AACENC_OK) {
+        aacEncClose(&h);
+        return NULL;
+    }
+    if (vbr_mode == 0 &&
+        aacEncoder_SetParam(h, AACENC_BANDWIDTH, sont_aac_bandwidth(bitrate, channels)) != AACENC_OK) {
         aacEncClose(&h);
         return NULL;
     }
@@ -194,7 +207,12 @@ SONT_API int sont_aac_get(void *h, unsigned what)
  * re-init only, the encoder states and the bit reservoir carry on). 0 ok, <0 refused. */
 SONT_API int sont_aac_set_bitrate(void *h, unsigned bitrate)
 {
-    return aacEncoder_SetParam((HANDLE_AACENCODER)h, AACENC_BITRATE, bitrate) == AACENC_OK ? 0 : -1;
+    HANDLE_AACENCODER e = (HANDLE_AACENCODER)h;
+    if (aacEncoder_SetParam(e, AACENC_BITRATE, bitrate) != AACENC_OK) {
+        return -1;
+    }
+    /* A2DP here is always stereo */
+    return aacEncoder_SetParam(e, AACENC_BANDWIDTH, sont_aac_bandwidth(bitrate, 2)) == AACENC_OK ? 0 : -1;
 }
 
 /* pcm: `frames` frames of interleaved int16 (1024 per call keeps one AU out per call).
@@ -911,7 +929,14 @@ SONT_API int sont_eld_decode(void *h, const uint8_t *au, unsigned len, int16_t *
 
 /* ------------------------------------------------------------------ spatial audio (1.4.0) */
 
-/* Two virtual loudspeakers in a small room, heard through a spherical head (Woodworth
+/* Rebuilt in 1.4.3 for the sound: with two plain speakers a voice in the middle reaches
+ * each ear twice, a quarter of a millisecond apart, and loses 10 dB around 1.4 kHz. Now
+ * what the channels share (M) is one source straight ahead, with the tone corrected to be
+ * exactly the original, and only the difference (S) comes from the two speakers, each heard
+ * mostly by the ear on its side and at the same time as M: with delays of their own the two
+ * parts cancel here and there (an instrument on the left came out louder on the right).
+ *
+ * Two virtual loudspeakers in a small room, heard through a spherical head (Woodworth
  * delay between the ears, Brown-Duda head shadow) and turned against the head when its yaw
  * is known. A model, not a measured HRTF: nothing to license, a few parameters. In place,
  * int16 stereo.
@@ -934,18 +959,24 @@ typedef struct {
     float rate, yaw, room, smooth;
     float b_k, b_b, b_a1;              /* shadow filter constants */
     unsigned pos;
-    float line[2][SP_LINE];
+    float line[4][SP_LINE];          /* left, right, middle, side */
     float sinc[SP_PHASES + 1][SP_TAPS];
     SontSpPath path[SP_SOURCES][2];
     float sh_b0, sh_b1, sh_a1, sh_x[2], sh_y[2];   /* tone correction (first-order shelf) */
 } SontSp;
 
-/* input channel, azimuth, extra delay (ms), gain (room sources are scaled by `room`) */
+/* line, azimuth, extra delay (ms), gain (room sources are scaled by `room`) */
+#define SP_DIRECT 3
 static const struct { int ch; float az, ms, gain; } SP_SRC[SP_SOURCES] = {
-    {0, -30.f, 0.f, 1.f}, {1, 30.f, 0.f, 1.f},
-    {0, -72.f, 7.3f, 0.36f}, {1, 72.f, 7.9f, 0.36f},
-    {0, 64.f, 13.1f, 0.26f}, {1, -64.f, 14.3f, 0.26f},
-    {0, -152.f, 21.7f, 0.22f}, {1, 152.f, 23.3f, 0.22f}};
+    {2, 0.f, 0.f, 1.f}, {3, -40.f, 0.f, 0.95f}, {3, 40.f, 0.f, -0.95f},
+    {0, -72.f, 11.3f, 0.20f}, {1, 72.f, 12.7f, 0.20f},
+    {0, 64.f, 17.9f, 0.15f}, {1, -64.f, 19.7f, 0.15f},
+    {2, 180.f, 26.3f, 0.10f}};
+
+static double sont_sp_alpha(double inc)
+{
+    return 1.05 + 0.95 * cos(inc * 180.0 / 150.0);
+}
 
 static void sont_sp_targets(SontSp *s)
 {
@@ -953,6 +984,7 @@ static void sont_sp_targets(SontSp *s)
     for (i = 0; i < SP_SOURCES; i++) {
         double az = SP_SRC[i].az * M_PI / 180.0 + s->yaw;
         double rear;
+        double front = sont_sp_alpha(M_PI / 2);
         az = atan2(sin(az), cos(az));
         rear = fabs(az) > M_PI / 2 ? (fabs(az) - M_PI / 2) / (M_PI / 2) : 0.0;
         for (e = 0; e < 2; e++) {
@@ -960,14 +992,20 @@ static void sont_sp_targets(SontSp *s)
             /* angle between the source and the axis of this ear (0 = straight at it) */
             double side = e == 0 ? -1.0 : 1.0;
             double inc = acos(fmax(-1.0, fmin(1.0, side * sin(az))));
-            double d = inc < M_PI / 2 ? -cos(inc) : inc - M_PI / 2;       /* Woodworth, in head radii */
-            double alpha = 1.05 + 0.95 * cos(inc * 180.0 / 150.0);
+            /* the side signal travels with the middle one (same delay, whatever the yaw) */
+            double way = SP_SRC[i].ch == 3 ? acos(fmax(-1.0, fmin(1.0, side * sin(s->yaw)))) : inc;
+            double d = way < M_PI / 2 ? -cos(way) : way - M_PI / 2;       /* Woodworth, in head radii */
+            /* a gentler shadow than the sphere's: the direction stays, the tone changes less */
+            double alpha = front * pow(sont_sp_alpha(inc) / front, 0.8);
             /* pinna: sounds from behind lose some treble (the front/back cue) */
             alpha *= 1.0 - 0.45 * rear;
             p->t_delay = (float)((SP_TAPS / 2) + SP_SRC[i].ms * 0.001 * s->rate
                                  + (1.0 + d) * SP_HEAD_M / SP_SOUND * s->rate);
             p->t_alpha = (float)alpha;
-            p->t_gain = SP_SRC[i].gain * (i < 2 ? 1.0f : s->room);
+            p->t_gain = SP_SRC[i].gain * (i < SP_DIRECT ? 1.0f : s->room);
+            if (SP_SRC[i].ch == 3) {              /* 1 for the ear on its side, a third for the other */
+                p->t_gain *= (float)fmax(0.2, fmin(1.0, 0.675 + 0.5 * cos(inc)));
+            }
         }
     }
 }
@@ -975,7 +1013,7 @@ static void sont_sp_targets(SontSp *s)
 SONT_API void *sont_sp_create(unsigned rate)
 {
     SontSp *s = (SontSp *)calloc(1, sizeof(SontSp));
-    double beta, K, w0, g;
+    double beta, K;
     int i, j, e;
     if (!s) {
         return NULL;
@@ -1002,12 +1040,13 @@ SONT_API void *sont_sp_create(unsigned rate)
             s->sinc[i][j] = (float)(s->sinc[i][j] / sum);
         }
     }
-    /* what both speakers share adds up in the bass and not in the treble: +4 dB from 1 kHz */
-    w0 = tan(M_PI * 1000.0 / rate);
-    g = pow(10.0, 4.0 / 20.0);
-    s->sh_b0 = (float)((g + w0) / (1.0 + w0));
-    s->sh_b1 = (float)((w0 - g) / (1.0 + w0));
-    s->sh_a1 = (float)((w0 - 1.0) / (1.0 + w0));
+    /* the exact inverse of the head shadow straight ahead: the middle keeps its tone */
+    {
+        double a = sont_sp_alpha(M_PI / 2), n = a * K + beta;
+        s->sh_b0 = (float)((K + beta) / n);
+        s->sh_b1 = (float)((beta - K) / n);
+        s->sh_a1 = (float)((beta - a * K) / n);
+    }
     sont_sp_targets(s);
     for (i = 0; i < SP_SOURCES; i++) {
         for (e = 0; e < 2; e++) {
@@ -1041,8 +1080,11 @@ SONT_API void sont_sp_process(void *h, int16_t *pcm, unsigned frames)
     int i, e, j;
     for (n = 0; n < frames; n++) {
         float ear[2] = {0.0f, 0.0f};
-        s->line[0][s->pos] = pcm[2 * n];
-        s->line[1][s->pos] = pcm[2 * n + 1];
+        float l = pcm[2 * n], r = pcm[2 * n + 1];
+        s->line[0][s->pos] = l;
+        s->line[1][s->pos] = r;
+        s->line[2][s->pos] = 0.5f * (l + r);
+        s->line[3][s->pos] = 0.5f * (l - r);
         for (i = 0; i < SP_SOURCES; i++) {
             const float *line = s->line[SP_SRC[i].ch];
             for (e = 0; e < 2; e++) {
@@ -1072,7 +1114,7 @@ SONT_API void sont_sp_process(void *h, int16_t *pcm, unsigned frames)
             }
         }
         for (e = 0; e < 2; e++) {
-            float x = ear[e] * 0.42f;     /* -1.5 dB: headroom */
+            float x = ear[e] * 0.89f;     /* -1 dB: headroom */
             float y = s->sh_b0 * x + s->sh_b1 * s->sh_x[e] - s->sh_a1 * s->sh_y[e];
             s->sh_x[e] = x;
             s->sh_y[e] = y;

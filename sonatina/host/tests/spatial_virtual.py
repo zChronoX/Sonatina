@@ -31,7 +31,7 @@ def rms(a, side, start=0.3):
 
 def main():
     lib = sc.CodecLib()
-    assert lib.lib.sont_codec_version() == 8 and lib.has_eld
+    assert lib.lib.sont_codec_version() == 9 and lib.has_eld
     # off: not one bit touched
     fx = sc.MusicEffects(lib)
     pcm = tone(440, 0.3)
@@ -44,6 +44,18 @@ def main():
         want = 6000 / math.sqrt(2)
         l, r = rms(a, 0), rms(a, 1)
         assert abs(20 * math.log10(l / want)) < 5 and abs(l - r) < 0.03 * l, (freq, l, r)
+    # 1.4.3: a voice in the middle keeps its tone (it lost 10 dB around 1.4 kHz: "su iPhone
+    # si sentono meglio", 27/12), and what is on one side only loses nothing either
+    for freq in (100, 300, 800, 1200, 1500, 2000, 3000, 5000, 8000, 12000):
+        fx = sc.MusicEffects(lib); fx.set_spatial(True, 0.0, 0.0)
+        a = play(fx, tone(freq, 0.4))
+        db = 20 * math.log10(rms(a, 0) / (6000 / math.sqrt(2)))
+        assert -1.5 < db < -0.5, ('middle', freq, db)
+        fx = sc.MusicEffects(lib); fx.set_spatial(True, 0.0, 0.0)
+        a = play(fx, tone(freq, 0.4, 1.0, 0.0))
+        db = 20 * math.log10(math.hypot(rms(a, 0), rms(a, 1)) / (6000 / math.sqrt(2)))
+        assert -4.5 < db < 3.0 and rms(a, 0) > rms(a, 1), ('left', freq, db, rms(a, 0), rms(a, 1))
+    print('tone OK')
     # head turned left: what was in front is now on the right, and the other way round
     levels = {}
     for degrees in (-90, 0, 90):
@@ -69,7 +81,7 @@ def main():
     print('no clicks OK', step, round(limit))
     # full scale noise: bounded, no wrap; nonsense values harmless
     fx = sc.MusicEffects(lib); fx.set_spatial(True, float('nan'), 9.0)
-    noise = struct.pack('<9600h', *[random.choice((-32768, 32767)) for _ in range(9600)])
+    noise = struct.pack('<9700h', *[random.choice((-32768, 32767)) for _ in range(9700)])   # last block cut short
     play(fx, noise)
     t = time.perf_counter()
     play(fx, tone(1000, 1.0))

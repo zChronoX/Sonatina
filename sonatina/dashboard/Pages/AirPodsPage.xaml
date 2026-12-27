@@ -226,7 +226,7 @@
                         <TextBlock Style="{StaticResource CardTitle}" Text="{l:Tr It='Audio spaziale', En='Spatial audio'}" />
                         <l:Pill x:Name="SpatialCardPill" />
                     </StackPanel>
-                    <TextBlock Style="{StaticResource Secondary}" Text="{l:Tr It='La musica sembra venire da due casse davanti a te. «Segue la testa» le tiene ferme quando ti giri.', En='The music seems to come from two speakers in front of you. “Follows the head” keeps them still when you turn.'}" />
+                    <TextBlock Style="{StaticResource Secondary}" Text="{l:Tr It='La musica sembra venire da due casse davanti a te. «Segue la testa» le tiene ferme quando ti giri. Per sentire la musica com’è stata registrata, lascia Spento.', En='The music seems to come from two speakers in front of you. “Follows the head” keeps them still when you turn. To hear the music as it was recorded, leave it off.'}" />
                     <l:Segmented x:Name="Spatial" Margin="0,8,0,4" />
                     <TextBlock x:Name="SpatialState" Style="{StaticResource Hint}" />
                     <StackPanel x:Name="SpatialPanel" Width="520" HorizontalAlignment="Left" Margin="0,8,0,0" Spacing="8">

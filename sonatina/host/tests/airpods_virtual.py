@@ -215,7 +215,7 @@ async def until(check, seconds=6.0, what=''):
     raise AssertionError(f'timeout: {what or check}')
 
 
-async def connect(name, records=None, pods=True, **kw):
+async def connect(name, records=None, pods=True, saved=None, **kw):
     link = LocalLink()
     ctrls = [Controller(f'C{i}', link=link, public_address=a) for i, a in enumerate(ADDRS)]
     devs = [Device(address=a, host=Host(c, AsyncPipeSink(c))) for a, c in zip(ADDRS, ctrls)]
@@ -230,7 +230,7 @@ async def connect(name, records=None, pods=True, **kw):
     avdtp.Listener.for_device(devs[1]).on('connection', on_avdtp)
     if records:
         devs[1].sdp_service_records = records
-    settings = sh.Settings(tone=True, address=ADDRS[1], allow_unknown=True, headsets={ADDRS[1]: {'name': name}},
+    settings = sh.Settings(tone=True, address=ADDRS[1], allow_unknown=True, headsets={ADDRS[1]: {'name': name, **(saved or {})}},
                            mic_device='Hi-Fi Cable', mic_denoise='off', mic_agc=False)
     host = sh.SonatinaHost(settings)
     host.hfp.make_watcher, host.hfp.make_mic_out = FakeWatcher, FakeMicOut
@@ -429,8 +429,19 @@ async def microphone(mic=True):
 async def lazy():
     """24/12: only battery and ears at first; spatial audio already on; the first request
     for the head motion must wait for the sensors."""
+    last = {'0D': '03000000', '28': '01000000', '1F': '50500000', 'zz': 5}
+    host, pods, _rx, tone = await connect('AirPods', lazy=True, saved={
+        'airpods': {'model': 'A3531', 'model_name': 'AirPods 5'}, 'airpods_last': last})
+    host.airpods.AGAIN_S = (1.0,)
+    await until(lambda: host.airpods.ready, what='ready')
+    snap = host.snapshot()['airpods']
+    assert snap['mode'] == 'transparency' and snap['complete'] and not host.airpods.complete, snap
+    await until(lambda: host.airpods.complete and host.airpods.mode == 'anc', 5, 'the real ones win')
+    await until(lambda: host.s.headsets[ADDRS[1]]['airpods_last'].get('0D') == '02000000', 3, 'kept')
+    tone.stop()
+    await host.pump.stop()
     host, pods, _rx, tone = await connect('AirPods', lazy=True)
-    host.airpods.AGAIN_S = (0.3, 0.5)
+    host.airpods.AGAIN_S = (0.3,)
     host.s.airpods_spatial = 'head'
     await until(lambda: host.airpods.ready, what='ready with little')
     assert host.snapshot()['airpods']['mode'] is None and not host.snapshot()['airpods']['complete']

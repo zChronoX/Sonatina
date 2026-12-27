@@ -232,6 +232,7 @@ class MusicEffects:
         self.want = max(0.05, min(1.0, float(gain)))
 
     def process(self, pcm: bytes, frames: int) -> bytes:
+        frames = min(frames, len(pcm) // FRAME_BYTES)      # never past the end of the block
         if not self.spatial and not self.wet:
             self.recent.append((pcm, frames))
         else:

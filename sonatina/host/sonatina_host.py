@@ -614,6 +614,7 @@ class SonatinaHost:
             if sink is None or not aac_sink_usable(info) or not self.lib.has_aac:
                 return None
             config = aac_config(info, self.s.aac_bitrate)
+            log.info("AAC limits of the headset: %s kbit/s", (info.bitrate or 0) // 1000 or "?")
             bitrate = config.media_codec_information.bitrate
             return sink, config, lambda: AacEncoder(self.lib, bitrate, mtu())
         sink = protocol.find_remote_sink_by_codec(AVDTP_AUDIO_MEDIA_TYPE, A2DP_SBC_CODEC_TYPE)

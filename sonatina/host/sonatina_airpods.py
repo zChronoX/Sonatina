@@ -58,8 +58,8 @@ async def apple_product(connection) -> bool | None:
 class AirPods:
     RETRY_S = (1.0, 3.0, 8.0, 20.0)
     OPEN_S = 12.0                    # the AirPods give up by themselves after 6: let them close it
-    AGAIN_S = (1.0, 3.0, 5.0, 8.0)   # settings still missing: greet again after these
-    SENSORS_WAIT_S = 6.0             # for the announcement of the sensors, before asking for it
+    AGAIN_S = (3.0,)                 # settings still missing: greet again after this
+    SENSORS_WAIT_S = 45.0            # for the announcement of the sensors, before trying blindly
     GAP_S = 0.2                      # between the packets of the handshake
     RESUME_WITHIN_S = 600.0          # AirPods back in the ears later than this: no automatic play
     MOTION_WAIT_S = 3.0
@@ -86,6 +86,7 @@ class AirPods:
         self.ear: dict[str, str] = {}
         self.primary = "left"
         self.controls: dict[int, bytes] = {}
+        self.fresh = False                    # info and controls come from this connection
         self.capabilities = b""
         self.packets = 0
         self.seen: dict[int | None, int] = {}
@@ -238,6 +239,7 @@ class AirPods:
         else:
             raise RuntimeError("the AirPods do not answer")
         await asyncio.sleep(0.5)             # let the first burst of values arrive
+        self._recall()
         self.status = "ready"
         log.info("AirPods: ready: %s", self.describe())
         self.jobs.add(asyncio.get_running_loop().create_task(self._complete(self.channel)))
@@ -248,12 +250,35 @@ class AirPods:
 
     @property
     def complete(self) -> bool:
-        """Name and settings arrived, not only battery and ears."""
-        return bool(self.info) and bool(self.controls)
+        """Name and settings arrived now, not only battery and ears."""
+        return self.fresh and bool(self.controls)
+
+    def _recall(self) -> None:
+        """What the AirPods said last time, shown until they say it again. They send their
+        settings only when the second AirPod has joined the link, up to 37 s after the
+        connection (logs of 24-27/12), and nothing we send makes them hurry."""
+        entry = self.s.headsets.get(self.host.peer or "", {})
+        last = entry.get("airpods_last")
+        if self.fresh or not isinstance(last, dict) or not isinstance(entry.get("airpods"), dict):
+            return
+        try:
+            controls = {int(k, 16): bytes.fromhex(v) for k, v in last.items() if len(str(v)) == 8}
+        except (ValueError, TypeError):
+            return
+        self.info = {"name": str(entry.get("name") or "AirPods"), **entry["airpods"]}
+        self.controls = {**controls, **self.controls}
+        log.info("AirPods: showing the settings of last time meanwhile")
+
+    def _keep(self) -> None:
+        if self.fresh and self.host.peer:
+            last = {f"{k:02X}": v.hex() for k, v in sorted(self.controls.items())}
+            entry = self.s.headsets.setdefault(self.host.peer, {})
+            if entry.get("airpods_last") != last:
+                entry["airpods_last"] = last
+                self.host._changed()
 
     async def _complete(self, channel) -> None:
-        """The first greeting often brings only battery and ears, and the settings 30 s later
-        (AirPods 5, 24/12): greeting them again brings the rest."""
+        """The greeting often brings only battery and ears: waits for the rest."""
         started = time.monotonic()
         try:
             for wait in self.AGAIN_S:
@@ -270,6 +295,7 @@ class AirPods:
                 await asyncio.sleep(0.5)
                 log.info("AirPods: settings complete after %.0f s: %s", time.monotonic() - started, self.describe())
                 self._apply_stem()
+                self._keep()
         except asyncio.CancelledError:
             raise
         except Exception as error:
@@ -325,7 +351,9 @@ class AirPods:
         if opcode == aacp.OP_BATTERY:
             self._on_battery(payload)
         elif opcode == aacp.OP_CONTROL and len(payload) >= 2:
-            self.controls[payload[0]] = payload[1:5]
+            self.controls[payload[0]] = payload[1:5].ljust(4, b"\0")
+            if self.complete and self.status == "ready":
+                self._keep()
             self._changed()
         elif opcode == aacp.OP_BUD_ROLE and payload[:1] in (b"\x01", b"\x02"):
             self.primary = "left" if payload[0] == 1 else "right"
@@ -346,6 +374,7 @@ class AirPods:
             if not info.get("model"):
                 return
             self.info = info
+            self.fresh = True
             shown = {k: v for k, v in self.info.items() if "serial" not in k}
             log.info("AirPods: %s", shown)
             self._remember()
@@ -450,7 +479,7 @@ class AirPods:
     def unreported(self) -> bool:
         """AirPods 5 have the stem and microphone settings but do not say their value (24/12):
         shown with what was chosen here last."""
-        return self.complete and self.info.get("model_name") == "AirPods 5"
+        return self.info.get("model_name") == "AirPods 5"
 
     def _chosen(self, name: str):
         return (self.s.headsets.get(self.host.peer or "", {}).get("airpods_chosen") or {}).get(name)
@@ -609,13 +638,7 @@ class AirPods:
                 try:
                     await asyncio.wait_for(self.sensors_changed.wait(), self.SENSORS_WAIT_S)
                 except asyncio.TimeoutError:
-                    self.motion_seq += 1
-                    self.send(aacp.request_descriptors(self.motion_seq))
-                    log.info("AirPods: sensors not announced yet, asked for them")
-                    try:
-                        await asyncio.wait_for(self.sensors_changed.wait(), self.SENSORS_WAIT_S)
-                    except asyncio.TimeoutError:
-                        log.info("AirPods: no announcement, trying anyway")
+                    log.info("AirPods: no sensors announced, trying anyway")
             await asyncio.sleep(0.3)                # the announcements come in a burst
             self.sensors_changed.clear()
             for service in self._services():
@@ -721,7 +744,7 @@ class AirPods:
             "adaptive_level": c[aacp.C_ADAPTIVE_LEVEL][0] if aacp.C_ADAPTIVE_LEVEL in c else None,
             "switches": {name: c[ident][0] == 1 for name, ident in aacp.SWITCHES.items() if ident in c},
             "numbers": numbers, "stem": self.stem(),
-            "mic_side": self._mic_side(), "complete": self.complete,
+            "mic_side": self._mic_side(), "complete": bool(self.info) and bool(self.controls),
             "can_stream_mic": self.ready and bool(getattr(self.host.lib, "has_eld", False)),
             "head": self.motion_service is not None, "motion": self.motion_state, "yaw": round(self.yaw * 57.3),
         }
