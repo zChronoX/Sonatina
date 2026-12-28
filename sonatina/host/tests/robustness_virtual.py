@@ -94,11 +94,16 @@ async def reconnect_log_test():
         def emit(self, record):
             lines.append(record.getMessage())
 
+    calls = []
+
     async def connect(*_a, **_k):
+        calls.append(clock[0])
         clock[0] += 5.12
         raise BtConnectionError(0x04, 0, 'x', 'hci', 'HCI_PAGE_TIMEOUT_ERROR')
 
     fake = types.SimpleNamespace(discovering=False, pairing_target=None, connection=None,
+                                 RETRY_FIRST_S=sh.SonatinaHost.RETRY_FIRST_S,
+                                 RETRY_MAX_S=sh.SonatinaHost.RETRY_MAX_S,
                                  s=types.SimpleNamespace(address='AA', bt_conflict_check=False), headset_name=lambda a: 'CMF',
                                  device=types.SimpleNamespace(connect=connect))
     real_sleep, real_mono = sh.asyncio.sleep, sh.time.monotonic
@@ -122,6 +127,9 @@ async def reconnect_log_test():
     summary = [l for l in lines if l.startswith('still not connected')]
     assert len(full) == 4, lines[:6]
     assert 10 <= len(summary) <= 13 and 'another device' in summary[0], (len(summary), summary[:1])
+    # 1.4.4: a headset switched on after a long time is not kept waiting (it was up to 20 s)
+    pauses = [b - a - 5.12 for a, b in zip(calls, calls[1:])]
+    assert len(calls) > 350 and 2.0 <= min(pauses) and max(pauses) <= 4.1, (len(calls), max(pauses))
     print(f'reconnect log OK ({len(lines)} lines in an hour)')
 
 

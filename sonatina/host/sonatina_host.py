@@ -868,11 +868,17 @@ class SonatinaHost:
         return None
 
     # -- connection management -------------------------------------------------
+    # Pause between two calls to the headset. A call lasts 5 s, and one that is on when the
+    # headset comes out of its case finds it, so this is the longest wait. It grew to 20 s
+    # until 1.4.3: AirPods never call us, and seemed to need the window (2026-12-28). Not 0:
+    # other headsets call us, and the adapter hears them in the pauses.
+    RETRY_FIRST_S, RETRY_MAX_S = 3.0, 4.0
+
     async def keep_connected(self) -> None:
         """Wait a little for a headset to connect to us, then page the preferred one;
         retry forever. Any paired headset that connects by itself is accepted too."""
         await asyncio.sleep(3)
-        backoff = 3.0
+        backoff = self.RETRY_FIRST_S
         failures = 0
         next_summary = 0.0
         while True:
@@ -885,7 +891,7 @@ class SonatinaHost:
                     if verbose:
                         log.info("connecting to %s ...", self.headset_name(self.s.address))
                     await self.device.connect(self.s.address, transport=PhysicalTransport.BR_EDR)
-                    backoff = 3.0
+                    backoff = self.RETRY_FIRST_S
                     failures = 0
                 except Exception as error:
                     failures += 1
@@ -900,7 +906,7 @@ class SonatinaHost:
                                  self.headset_name(self.s.address), failures, reason,
                                  " (headphones off or connected to another device?)"
                                  if "TIMEOUT" in reason.upper() else "")
-                    backoff = min(backoff * 1.5, 20.0)
+                    backoff = min(backoff * 1.5, self.RETRY_MAX_S)
                     if self.s.bt_conflict_check:
                         try:
                             await self.winlink.after_failure(self.s.address, failures,
